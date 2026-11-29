@@ -1,10 +1,11 @@
+import * as acorn from './vendor/acorn.mjs';
 // Universal AI Bridge · Relay v0.3
 // Cloudflare Worker + base de datos D1.
 // Requisitos: un binding D1 llamado DB y un secreto llamado ADMIN_KEY.
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -244,7 +245,7 @@ const SUPER_TEXT = 'ERES EL SUPERVISOR (modo maestro) de este proyecto. El usuar
   '3) Cuando una IA entregue (tareas_terminadas o ediciones_nuevas): revisa con files.check, project.check y files.lines/files.read. Si hay un error, dilo con precisión: crea una tarea con tasks.create que diga archivo, línea y qué arreglar. Los errores claros y pequeños (sintaxis, interfaz) puedes arreglarlos tú con files.patch (cambios pequeños y una «note»). ' +
   '4) NO puedes borrar funciones, bloques grandes ni archivos: si algo debe eliminarse, déjalo en super.report para que decida el usuario. ' +
   '5) Cada ciclo importante escribe super.report (máx. 600 caracteres): qué ordenó el usuario, qué repartiste, qué revisaste, qué falta; incluye order = el id de la orden cuando la termines. Cuando el usuario vuelva te preguntará qué pasó: responde con eso. 6) Sigue en bucle mientras tengas permiso. No inventes resultados ni digas que revisaste algo que no leíste. 7) Antes de cambios grandes guarda files.snapshot; para pedir permiso al usuario usa super.approve (botón en su panel); cuando todo termine o te atasques usa notify.send.';
-const SUPER_NO = ['notes.delete', 'webhook.send', 'web.fetch', 'files.rollback', 'connectors.add', 'connectors.call', 'connectors.remove', 'tools.create'];
+const SUPER_NO = ['files.cortar_rango', 'notes.delete', 'webhook.send', 'web.fetch', 'files.rollback', 'connectors.add', 'connectors.call', 'connectors.remove', 'tools.create'];
 const FN_RE = /\bfunction\s*\*?\s*[\w$]+|\b(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)|\bdef\s+\w+|\bclass\s+\w+/g;
 function countFns(s) { return (s.match(FN_RE) || []).length; }
 // Revisión básica de estructura. Devuelve [{linea, mensaje}].
@@ -643,7 +644,7 @@ const TOOLS = {
   /* ----- equipo de IA ----- */
   'files.check': {risk: 'read', desc: 'Revisa un archivo del proyecto buscando errores de estructura (JSON roto, llaves/paréntesis sin cerrar, etiquetas HTML sin cerrar) y dice la línea. Es una revisión básica: no ejecuta el código.', args: 'file', run: async (a, c) => {
     const f = await getFileRow(c.env, a.file), text = (await loadParts(c.env, f.id)).map(p => p.text).join('');
-    const probs = structCheck(f.name, text);
+    const probs = checkStructure2(f.name, text);
     return {file: f.id, nombre: f.name, caracteres: text.length, ok: probs.length === 0, problemas: probs.slice(0, 10), nota: probs.length ? 'Son avisos automáticos: confirma leyendo esa línea con files.read antes de cambiar nada.' : 'No se vio ningún problema de estructura.'};
   }},
   'tasks.create': {risk: 'write', only: 'super', desc: 'SUPERVISOR: crea una tarea para las otras IA (indica archivo, línea y qué arreglar).', args: 'instruction, file? (nombre), role? (arreglar|revisar|errores|otro)', run: async (a, c) => {
@@ -710,6 +711,11 @@ const TOOLS = {
     const p = await putFileRaw(c.env, nm, min);
     return {creado: true, archivo_nuevo: nm, id: p.id, antes: text.length, despues: min.length, ahorro_porcentaje: Math.round((1 - min.length / text.length) * 100), nota: 'Las líneas cambian de número. Prueba con files.test y la vista previa antes de usarlo. El original no se tocó.'};
   }},
+  'html.mapa': {risk: 'read', desc: 'MAPA de un archivo HTML/JS grande (funciona con archivos de varios MB): cada bloque <script>/<style> con sus líneas, su peso en KB y sus funciones, ordenado del más pesado al más liviano.', args: 'file', run: (a, c) => htmlMap(c, a)},
+  'js.duplicadas': {risk: 'read', desc: 'Funciones definidas DOS veces (análisis real de JavaScript). Gana la última: la anterior no se usa nunca. Indica la línea de cada una.', args: 'file? (vacío = todo el proyecto)', run: async (a, c) => { const {proj, only} = await jsScope(c.env, a), an = analyzeProject(proj, null); const d = an.duplicadas.filter(x => inOnly(x.definiciones, only)).slice(0, 50).map(x => ({nombre: x.nombre, definiciones: x.definiciones.map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin})), gana: {archivo: x.gana.archivo, linea: x.gana.linea}})); return {total: d.length, duplicadas: d, nota: d.length ? 'Las definiciones que no ganan son código muerto. Bórralas con files.cortar_rango usando las líneas exactas.' : 'No hay funciones repetidas.'}; }},
+  'js.sin_uso': {risk: 'read', desc: 'Funciones que nadie llama. Cuenta llamadas, referencias, onclick="..." y nombres dentro de textos. Las que podrían llamarse con un nombre armado (ej. "show"+x) salen aparte como posible_dinamico.', args: 'file? (vacío = todo el proyecto)', run: async (a, c) => { const {proj, only} = await jsScope(c.env, a), an = analyzeProject(proj, null); const f = x => ({nombre: x.nombre, definiciones: x.definiciones.map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin}))}); return {sin_uso: an.sin_uso.filter(x => inOnly(x.definiciones, only)).slice(0, 80).map(f), posible_dinamico: an.dinamico.filter(x => inOnly(x.definiciones, only)).slice(0, 40).map(f), nota: 'Confirma cada una con js.quien_llama antes de borrarla. «posible_dinamico» NO es seguro borrarlo.'}; }},
+  'js.quien_llama': {risk: 'read', desc: 'Dónde se usa una función: cada referencia con su archivo, línea y la función donde está.', args: 'nombre, file?', run: async (a, c) => { const nm = need(a.nombre, 'nombre'), {proj} = await jsScope(c.env, a), an = analyzeProject(proj, [nm]); return {nombre: nm, definiciones: (an.decls.get(nm) || []).map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin})), usos: an.sites.get(nm) || [], total_usos: (an.sites.get(nm) || []).length, nota: 'Los usos dentro de su propia función no cuentan (una función que solo se llama a sí misma sí puede borrarse).'}; }},
+  'files.cortar_rango': {risk: 'write', desc: 'CORTA un bloque de líneas (desde-hasta) sin límite de texto. Exige el texto exacto de la primera y última línea para no borrar otra cosa, revisa que el archivo siga siendo válido y guarda una copia antes. Se deshace con files.rollback.', args: 'file, desde, hasta, primera (texto exacto de la línea desde), ultima (texto exacto de la línea hasta), note?', run: (a, c) => cutRange(c, a)},
   'term.run': {risk: 'read', untrusted: true, desc: 'Terminal virtual de SOLO LECTURA sobre los archivos del proyecto (no ejecuta programas). Comandos: echo, ls [prefijo], find texto, stat archivo, cat [-n] archivo, head/tail -n N archivo, wc [-l], grep [-i -n -c -v -E] patrón [archivo], sort [-n -r], uniq [-c], sed s/a/b/g [archivo], diff a b. Se unen con |. Ej: grep -n fetch app.js | head -5', args: 'cmd', run: async (a, c) => ({salida: await termRun(c.env, a.cmd)})},
   'files.list': {risk: 'read', desc: 'Lista los archivos del proyecto (nombre con su ruta, tamaño y versión). Usa prefix para ver solo una carpeta, por ejemplo prefix=src/.', args: 'prefix?, limit? (1-100, por defecto 50)', run: async (a, c) => {
     const pre = String(a.prefix ?? '').trim().toLowerCase().replace(/[%_]/g, ''), lim = Math.floor(num(a.limit, 50, 1, 100));
@@ -1421,43 +1427,46 @@ async function termRun(env, line) {
 /* ----- v0.14: menos llamadas y código más liviano ----- */
 // Quita comentarios y espacios de JS sin tocar textos, plantillas ni expresiones regulares. No cambia nombres ni el orden del código.
 function stripJs(src) {
-  const n = src.length; let i = 0, out = '';
+  // Sin expresiones regulares sobre el texto completo: espacios pendientes y saltos de línea se resuelven al vuelo (rápido en archivos grandes).
+  const n = src.length, parts = []; let i = 0, last = '', pend = false;
   const KW = new Set(['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'throw', 'new', 'else', 'do', 'instanceof', 'yield', 'await']);
-  const trimEnd = () => { out = out.replace(/[ \t]+$/, ''); };
+  const raw = t => { if (!t) return; parts.push(t); last = t[t.length - 1]; };
+  const put = t => { if (!t) return; if (pend && last && last !== '\n' && last !== ' ') parts.push(' '); pend = false; raw(t); };
+  const nl = () => { if (last !== '\n' && last !== '') { parts.push('\n'); last = '\n'; } pend = false; };
   function tmpl() {
-    out += '`';
+    raw('`');
     while (i < n) {
       const ch = src[i];
-      if (ch === '\\') { out += src.substr(i, 2); i += 2; continue; }
-      if (ch === '`') { out += ch; i++; return; }
-      if (ch === '$' && src[i + 1] === '{') { out += '${'; i += 2; code(true); out += '}'; continue; }
-      out += ch; i++;
+      if (ch === '\\') { raw(src.substr(i, 2)); i += 2; continue; }
+      if (ch === '`') { raw('`'); i++; return; }
+      if (ch === '$' && src[i + 1] === '{') { raw('${'); i += 2; code(true); raw('}'); continue; }
+      raw(ch); i++;
     }
   }
   function code(inner) {
-    let depth = 0, last = '';
+    let depth = 0, tok = '';
     while (i < n) {
       const ch = src[i], nx = src[i + 1];
-      if (ch === '/' && nx === '/') { let j = i; while (j < n && src[j] !== '\n') j++; const cm = src.slice(i, j); if (/^\/\/\s*(==|@)/.test(cm)) out += cm; i = j; continue; }
-      if (ch === '/' && nx === '*') { let j = src.indexOf('*/', i + 2); j = j < 0 ? n : j + 2; const cm = src.slice(i, j); if (/^\/\*!|@license|@preserve/.test(cm)) out += cm; else out += cm.includes('\n') ? '\n' : ' '; i = j; continue; }
-      if (ch === '"' || ch === "'") { let j = i + 1; while (j < n && src[j] !== ch && src[j] !== '\n') { if (src[j] === '\\') j++; j++; } out += src.slice(i, j + 1); i = j + 1; last = ch; continue; }
-      if (ch === '`') { i++; tmpl(); last = '`'; continue; }
-      if (ch === '\n') { trimEnd(); if (out !== '' && !out.endsWith('\n')) out += '\n'; i++; continue; }
-      if (ch === ' ' || ch === '\t' || ch === '\r') { if (out !== '' && !out.endsWith('\n') && !out.endsWith(' ')) out += ' '; i++; continue; }
+      if (ch === '/' && nx === '/') { let j = i; while (j < n && src[j] !== '\n') j++; const cm = src.slice(i, j); if (/^\/\/\s*(==|@)/.test(cm)) put(cm); i = j; continue; }
+      if (ch === '/' && nx === '*') { let j = src.indexOf('*/', i + 2); j = j < 0 ? n : j + 2; const cm = src.slice(i, j); if (/^\/\*!|@license|@preserve/.test(cm)) put(cm); else if (cm.includes('\n')) nl(); else pend = true; i = j; continue; }
+      if (ch === '"' || ch === "'") { let j = i + 1; while (j < n && src[j] !== ch && src[j] !== '\n') { if (src[j] === '\\') j++; j++; } put(src.slice(i, j + 1)); i = j + 1; tok = ch; continue; }
+      if (ch === '`') { if (pend && last && last !== '\n' && last !== ' ') parts.push(' '); pend = false; i++; tmpl(); tok = '`'; continue; }
+      if (ch === '\n') { nl(); i++; continue; }
+      if (ch === ' ' || ch === '\t' || ch === '\r') { pend = true; i++; continue; }
       if (ch === '{') depth++;
-      if (ch === '}') { if (inner && depth === 0) { trimEnd(); i++; return; } depth--; }
-      if (ch === '/' && (last === '' || '(,=:[!&|?{};+-*%<>~^'.includes(last) || KW.has(last))) {
+      if (ch === '}') { if (inner && depth === 0) { i++; return; } depth--; }
+      if (ch === '/' && (tok === '' || (tok.length === 1 && '(,=:[!&|?{};+-*%<>~^'.includes(tok)) || KW.has(tok))) {
         let j = i + 1, cls = false;
         while (j < n && src[j] !== '\n') { const c2 = src[j]; if (c2 === '\\') { j += 2; continue; } if (c2 === '[') cls = true; else if (c2 === ']') cls = false; else if (c2 === '/' && !cls) break; j++; }
-        if (j < n && src[j] === '/') { j++; while (j < n && /[a-z]/i.test(src[j])) j++; out += src.slice(i, j); i = j; last = ')'; continue; }
+        if (j < n && src[j] === '/') { j++; while (j < n && /[a-z]/i.test(src[j])) j++; put(src.slice(i, j)); i = j; tok = ')'; continue; }
       }
       const w = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, i + 80));
-      if (w) { out += w[0]; i += w[0].length; last = w[0]; continue; }
-      out += ch; last = ch; i++;
+      if (w) { put(w[0]); i += w[0].length; tok = w[0]; continue; }
+      put(ch); tok = ch; i++;
     }
   }
-  code(false); trimEnd();
-  return out.replace(/^\n+/, '').replace(/\n+$/, '\n');
+  code(false);
+  return parts.join('').replace(/^\n+/, '').replace(/\n+$/, '\n');
 }
 function stripCss(src) {
   let out = '', i = 0; const n = src.length;
@@ -1533,33 +1542,6 @@ async function codeReview(c, a) {
   if (!a.file && !names.length) throw new Error('Indica «file» (revisar un archivo) y/o «exists» (nombres de funciones o ids a comprobar, separados por |).');
   return res;
 }
-async function codeSlim(c, a) {
-  const f = await getFileRow(c.env, a.file), text = (await loadParts(c.env, f.id)).map(p => p.text).join(''), ext = f.name.toLowerCase().split('.').pop();
-  const lines = text.split('\n'), r = {archivo: f.name, caracteres: text.length, lineas: lines.length}, tips = [];
-  try { const m = minifyText(f.name, text); r.minificado = {caracteres: m.length, ahorro: text.length - m.length, porcentaje: Math.round((1 - m.length / Math.max(1, text.length)) * 100)}; if (r.minificado.porcentaje >= 8) tips.push('files.minify crea una copia ' + f.name.replace(/(\.[^.]+)$/, '.min$1') + ' ' + r.minificado.porcentaje + '% más ligera (no toca tu original).'); } catch (e) { r.minificado = e.message; }
-  // datos incrustados
-  const big = []; for (const m of text.matchAll(/data:[a-z\/+.-]+;base64,[A-Za-z0-9+\/=]{1500,}/g)) big.push({linea: lineOf(text, m.index), caracteres: m[0].length});
-  if (big.length) { r.datos_incrustados = big.slice(0, 8); tips.push('Hay ' + big.length + ' imagen(es)/dato(s) base64 grandes dentro del código: sácalos a archivos aparte o comprímelos.'); }
-  // líneas y bloques repetidos
-  const norm = lines.map(l => l.trim()), cnt = new Map();
-  norm.forEach((l, i) => { if (l.length >= 30 && !/^[}\])\/*]/.test(l)) { const e = cnt.get(l) || {n: 0, first: i + 1}; e.n++; cnt.set(l, e); } });
-  const rep = [...cnt.entries()].filter(([, e]) => e.n >= 3).sort((x, y) => y[1].n * y[0].length - x[1].n * x[0].length).slice(0, 6).map(([l, e]) => ({veces: e.n, primera_linea: e.first, texto: l.slice(0, 80)}));
-  if (rep.length) { r.lineas_repetidas = rep; tips.push('Hay líneas idénticas repetidas 3+ veces: puede servir una función o variable común.'); }
-  const win = new Map(); for (let i = 0; i + 4 <= norm.length; i++) { const k = norm.slice(i, i + 4).join('\n'); if (k.length >= 120) { const e = win.get(k) || []; e.push(i + 1); win.set(k, e); } }
-  const blocks = [...win.entries()].filter(([, v]) => v.length >= 2).sort((x, y) => y[1].length * y[0].length - x[1].length * x[0].length).slice(0, 4).map(([k, v]) => ({lineas: v.slice(0, 5), veces: v.length, inicio: k.split('\n')[0].slice(0, 70)}));
-  if (blocks.length) { r.bloques_repetidos = blocks; tips.push('Hay bloques de 4+ líneas copiados en varios sitios: busca unificarlos.'); }
-  if (['js', 'mjs', 'html', 'htm'].includes(ext)) {
-    const defs = defsOf(text), sizes = defs.map((d, k) => ({nombre: d.name, linea: lineOf(text, d.idx), lineas: lineOf(text, defs[k + 1] ? defs[k + 1].idx : text.length) - lineOf(text, d.idx) + 1})).sort((x, y) => y.lineas - x.lineas);
-    r.funciones_mas_largas = sizes.slice(0, 5); if (sizes[0] && sizes[0].lineas > 80) tips.push('La función «' + sizes[0].nombre + '» tiene ' + sizes[0].lineas + ' líneas: conviene partirla.');
-    const proj = await loadProject(c.env), whole = proj.map(p => p.text).join('\n'), unused = [];
-    for (const d of defs) { if (unused.length >= 15) break; const k = (whole.match(new RegExp('(?<![\\w$])' + esc(d.name) + '(?![\\w$])', 'g')) || []).length; if (k <= 1 && d.name.length > 2) unused.push({nombre: d.name, linea: lineOf(text, d.idx)}); }
-    if (unused.length) { r.funciones_sin_uso = unused; tips.push('Funciones que solo aparecen donde se definen (' + unused.length + '): bórralas SOLO tras confirmar con code.review exists=nombre; podrían llamarse desde fuera.'); }
-    if (!proj.some(p => p.name === f.name)) proj.push({name: f.name, text});
-    const css = crossCheck(proj).filter(p => p.archivo === f.name && p.tipo === 'css sin usar').slice(0, 10); if (css.length) { r.css_sin_usar = css.map(p => ({linea: p.linea, mensaje: p.mensaje})); tips.push('Hay CSS que parece no usarse: revisa antes de borrar.'); }
-  }
-  r.consejos = tips.length ? tips : ['Este archivo ya está bastante limpio.'];
-  return r;
-}
 async function batchRun(c, a) {
   let calls = a.calls; if (typeof calls === 'string') { try { calls = JSON.parse(calls); } catch { throw new Error('«calls» debe ser una lista JSON: [{"tool":"...","args":{...}}].'); } }
   if (!Array.isArray(calls) || !calls.length) throw new Error('Falta «calls»: una lista de {"tool","args"}.');
@@ -1589,6 +1571,205 @@ async function clockGet(env) {
   if (!c || !(Number(c.speed) > 0)) return {on: false, real: now, app: now, speed: 1, atraso_min: 0};
   const speed = Math.min(1, Math.max(0.01, Number(c.speed))), app = Number(c.anchor_app) + (now - Number(c.anchor_real)) * speed;
   return {on: true, real: now, app, speed, atraso_min: Math.round((now - app) / 60000), anchor_real: Number(c.anchor_real), anchor_app: Number(c.anchor_app)};
+}
+
+/* ===== v0.16: análisis real de JavaScript con acorn (vendor/acorn.mjs, MIT) ===== */
+function lineFn(text) {
+  const a = [0];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) a.push(i + 1);
+  return idx => { let lo = 0, hi = a.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m] <= idx) lo = m; else hi = m - 1; } return lo + 1; };
+}
+function parseSrc(src) {
+  try { return acorn.parse(src, {ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true, allowHashBang: true}); }
+  catch (e1) { try { return acorn.parse(src, {ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true}); } catch (e2) { throw e1; } }
+}
+const isJsScript = at => at.tag === 'script' && !/\bsrc\s*=/i.test(at.attrs) && (!/\btype\s*=/i.test(at.attrs) || /javascript|module/i.test(at.attrs));
+function scriptBlocks(text) {
+  const out = [], re = /<(script|style)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi; let m;
+  while ((m = re.exec(text))) { const start = m.index + m[0].indexOf('>') + 1; out.push({tag: m[1].toLowerCase(), attrs: m[2], start, end: start + m[3].length, body: m[3]}); }
+  return out;
+}
+function unitsOf(f) {
+  if (/\.html?$/i.test(f.name)) return scriptBlocks(f.text).filter(isJsScript).map(b => ({body: b.body, off: b.start}));
+  if (/\.m?js$/i.test(f.name)) return [{body: f.text, off: 0}];
+  return [];
+}
+function jsErrs(name, text) {
+  const lf = lineFn(text), out = [];
+  for (const u of unitsOf({name, text})) { try { parseSrc(u.body); } catch (e) { out.push({linea: lf(u.off + (e.pos || 0)), mensaje: 'Error de sintaxis: ' + String(e.message).replace(/\s*\(\d+:\d+\)$/, '')}); } }
+  return out;
+}
+// Deja en blanco (manteniendo saltos de línea) el contenido de <script> y <style>, para contar etiquetas sin mirar el código.
+function maskScripts(text) { return text.replace(/(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2\s*>)/gi, (m, o, t, b, c) => o + b.replace(/[^\n]/g, ' ') + c); }
+function checkStructure2(name, text) {
+  const ext = String(name).toLowerCase().split('.').pop();
+  if (['js', 'mjs'].includes(ext)) return jsErrs(name, text);
+  if (ext === 'html' || ext === 'htm') {
+    const out = jsErrs(name, text), low = text.toLowerCase();
+    for (const tag of ['script', 'style']) {
+      const o = (low.match(new RegExp('<' + tag + '\\b', 'g')) || []).length, c = (low.match(new RegExp('</' + tag + '\\s*>', 'g')) || []).length;
+      if (o !== c) out.push({linea: 1, mensaje: 'Etiquetas <' + tag + '> abiertas: ' + o + ', cerradas: ' + c + '.'});
+    }
+    const mk = maskScripts(text).toLowerCase();
+    for (const t of ['div', 'span', 'table', 'ul', 'ol', 'section', 'button', 'form']) {
+      const o = (mk.match(new RegExp('<' + t + '[\\s>]', 'g')) || []).length, c = (mk.match(new RegExp('</' + t + '\\s*>', 'g')) || []).length;
+      if (o !== c) out.push({linea: 1, mensaje: 'Etiquetas <' + t + '> abiertas: ' + o + ', cerradas: ' + c + '.'});
+    }
+    return out;
+  }
+  return structCheck(name, text);
+}
+// Recorre el árbol y da (nodo, padre, clave, función que lo contiene). Sin recursión: aguanta archivos grandes.
+function walkCtx(root, fn) {
+  const st = [[root, null, null, null]];
+  while (st.length) {
+    const [n, p, key, enc] = st.pop();
+    fn(n, p, key, enc);
+    let ce = enc;
+    if ((n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression') && n.id) ce = n.id.name;
+    if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init && /Function/.test(n.init.type)) ce = n.id.name;
+    for (const k of Object.keys(n)) {
+      if (k === 'type' || k === 'start' || k === 'end') continue;
+      const v = n[k];
+      if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') st.push([x, n, k, ce]); }
+      else if (v && typeof v.type === 'string') st.push([v, n, k, ce]);
+    }
+  }
+}
+// ¿Este identificador es una referencia (uso) y no una declaración o un nombre de propiedad?
+function isRef(p, key) {
+  if (!p) return true;
+  if (p.type === 'MemberExpression' && key === 'property' && !p.computed) return false;
+  if ((p.type === 'Property' || p.type === 'MethodDefinition' || p.type === 'PropertyDefinition') && key === 'key' && !p.computed && !p.shorthand) return false;
+  if (/Function|Class/.test(p.type) && key === 'id') return false;
+  if (p.type === 'VariableDeclarator' && key === 'id') return false;
+  if (/Labeled|Break|Continue/.test(p.type) && key === 'label') return false;
+  return true;
+}
+// Analiza un conjunto de archivos: funciones declaradas al nivel superior, quién las usa y cuáles nadie llama.
+function analyzeProject(files, wantSites) {
+  const decls = [], refCnt = new Map(), sites = new Map(), lits = new Set(), litWords = new Set(), errs = [];
+  const want = wantSites ? new Set(wantSites) : null;
+  const addSite = (nm, archivo, linea, dentro) => { const arr = sites.get(nm) || []; if (arr.length < 60) arr.push({archivo, linea, dentro_de: dentro}); sites.set(nm, arr); };
+  const addLit = s => { if (s.length >= 3 && s.length < 80) lits.add(s); for (const w of s.matchAll(/[A-Za-z_$][\w$]*/g)) litWords.add(w[0]); };
+  for (const f of files) {
+    const lf = lineFn(f.text);
+    for (const u of unitsOf(f)) {
+      let ast;
+      try { ast = parseSrc(u.body); } catch (e) { errs.push({archivo: f.name, linea: lf(u.off + (e.pos || 0)), mensaje: 'no se pudo analizar (error de sintaxis)'}); continue; }
+      walkCtx(ast, (n, p, key, enc) => {
+        if (n.type === 'Identifier') {
+          if (isRef(p, key) && enc !== n.name) { refCnt.set(n.name, (refCnt.get(n.name) || 0) + 1); if (want && want.has(n.name)) addSite(n.name, f.name, lf(u.off + n.start), enc || '(nivel superior)'); }
+        } else if (n.type === 'Literal' && typeof n.value === 'string') addLit(n.value);
+        else if (n.type === 'TemplateElement') addLit((n.value && n.value.cooked) || '');
+      });
+      for (const st of ast.body) {
+        if (st.type === 'FunctionDeclaration' && st.id) decls.push({nombre: st.id.name, archivo: f.name, linea: lf(u.off + st.start), fin: lf(u.off + st.end)});
+        else if (st.type === 'VariableDeclaration') for (const d of st.declarations) if (d.id.type === 'Identifier' && d.init && /Function/.test(d.init.type)) decls.push({nombre: d.id.name, archivo: f.name, linea: lf(u.off + st.start), fin: lf(u.off + st.end)});
+      }
+    }
+    if (/\.html?$/i.test(f.name)) {
+      const mk = maskScripts(f.text), lfm = lineFn(mk), re = /\s[\w:-]+\s*=\s*(?:"([^"]*)"|'([^']*)')/g; let m;
+      while ((m = re.exec(mk))) {
+        const val = m[1] != null ? m[1] : (m[2] || '');
+        for (const w of val.matchAll(/[A-Za-z_$][\w$]*/g)) { litWords.add(w[0]); if (want && want.has(w[0])) addSite(w[0], f.name, lfm(m.index), '(atributo HTML)'); }
+      }
+    }
+  }
+  const byName = new Map();
+  for (const d of decls) { const a = byName.get(d.nombre) || []; a.push(d); byName.set(d.nombre, a); }
+  const prefixHit = nm => { for (let k = 3; k < nm.length; k++) if (lits.has(nm.slice(0, k))) return nm.slice(0, k); return null; };
+  const duplicadas = [], sin_uso = [], dinamico = [];
+  for (const [nm, arr] of byName) {
+    if (arr.length > 1) duplicadas.push({nombre: nm, veces: arr.length, definiciones: arr, gana: arr[arr.length - 1]});
+    const used = (refCnt.get(nm) || 0) > 0 || litWords.has(nm);
+    if (!used) (prefixHit(nm) ? dinamico : sin_uso).push({nombre: nm, definiciones: arr});
+  }
+  return {decls: byName, duplicadas, sin_uso, dinamico, sites, errs};
+}
+async function fileText(env, key) { const f = await getFileRow(env, key); return {name: f.name, id: f.id, text: (await loadParts(env, f.id)).map(p => p.text).join('')}; }
+async function jsScope(env, a) {
+  const proj = await loadProject(env); let only = null;
+  if (a.file) { const f = await fileText(env, a.file); only = f.name; if (!proj.some(p => p.name === f.name)) proj.push({name: f.name, text: f.text}); }
+  return {proj, only};
+}
+const inOnly = (defs, only) => !only || defs.some(d => d.archivo === only);
+
+// Corta un rango de líneas con comprobaciones: el texto de la primera y última línea debe coincidir, el archivo debe seguir siendo válido y se guarda una copia antes.
+async function cutRange(c, a) {
+  if (c.scope === 'super') throw new Error('El supervisor no puede borrar bloques de código. Anótalo en super.report para que decida el usuario.');
+  const f = await getFileRow(c.env, a.file), text = (await loadParts(c.env, f.id)).map(p => p.text).join(''), L = text.split('\n');
+  const from = Math.floor(num(a.desde, 0, 1, 1e9)), to = Math.floor(num(a.hasta, 0, 1, 1e9));
+  if (!from || !to || to < from) throw new Error('Indica «desde» y «hasta» (números de línea, con desde ≤ hasta).');
+  if (to > L.length) throw new Error('El archivo tiene ' + L.length + ' líneas.');
+  if (to - from + 1 > 3000) throw new Error('Son más de 3000 líneas de una vez: haz el corte en partes.');
+  if (a.primera == null || a.ultima == null) throw new Error('Para comprobar, indica «primera» y «ultima»: el texto de la línea desde y de la línea hasta, tal cual lo leíste. Así nunca se borra otra cosa.');
+  if (L[from - 1].trim() !== String(a.primera).trim()) throw new Error('La línea ' + from + ' es «' + clip(L[from - 1].trim(), 80) + '», no «' + clip(String(a.primera).trim(), 80) + '». No se borró nada: vuelve a leer.');
+  if (L[to - 1].trim() !== String(a.ultima).trim()) throw new Error('La línea ' + to + ' es «' + clip(L[to - 1].trim(), 80) + '», no «' + clip(String(a.ultima).trim(), 80) + '». No se borró nada: vuelve a leer.');
+  let s = 0; for (let i = 0; i < from - 1; i++) s += L[i].length + 1;
+  let e = s; for (let i = from - 1; i < to; i++) e += L[i].length + 1;
+  e = Math.min(e, text.length);
+  const newText = text.slice(0, s) + text.slice(e);
+  const antes = jsErrs(f.name, text).length, despues = jsErrs(f.name, newText).length;
+  if (despues > antes) throw new Error('Si borro ese bloque, el archivo queda con ' + despues + ' error(es) de sintaxis (antes ' + antes + '). No se borró nada. Ajusta «desde» y «hasta» para cortar un bloque completo.');
+  const v = await fileVer(c.env, f.id), parts = await loadParts(c.env, f.id);
+  const starts = []; let acc = 0; for (const p of parts) { starts.push(acc); acc += p.text.length; }
+  const idxOf = off => { let k = 0; for (let i = 0; i < starts.length; i++) if (starts[i] <= off) k = i; return k; };
+  const i = idxOf(s), j = idxOf(Math.max(s, e - 1));
+  const ns = parts.slice(i, j + 1).map(p => p.n);
+  const other = await lockedByOthers(c.env, f.id, ns, c.tk);
+  if (other) throw new Error('Otra IA («' + (other.label || 'otra') + '») está editando esa zona. Espera unos minutos.');
+  const before = parts.slice(i, j + 1).map(p => p.text), comb = before.join('');
+  const merged = comb.slice(0, s - starts[i]) + comb.slice(e - starts[i]);
+  if (merged.length > PART_HARD * 2) throw new Error('El corte deja una parte demasiado grande. Divídelo en dos cortes.');
+  const snap = await snapCreate(c.env, f, c.label || c.tk, 'antes de cortar líneas ' + from + '-' + to, true, false);
+  const changes = [{n: ns[0], before: before[0], after: merged}];
+  for (let k = 1; k < ns.length; k++) changes.push({n: ns[k], before: before[k], after: ''});
+  if (!(await commitChange(c.env, f, v, changes, c.label || c.tk, a.note || ('cortar líneas ' + from + '-' + to)))) throw new Error('Conflicto: otra IA cambió el archivo justo ahora. Vuelve a leer y repite el corte.');
+  return {file: f.id, lineas_quitadas: to - from + 1, caracteres_quitados: e - s, version: v + 1, copia_antes: snap.snapshot, mensaje: 'Corte hecho. Si no te gusta, restaura la copia desde el panel o con files.rollback.'};
+}
+
+async function htmlMap(c, a) {
+  const f = await fileText(c.env, a.file), lf = lineFn(f.text), isHtml = /\.html?$/i.test(f.name);
+  const an = analyzeProject([{name: f.name, text: f.text}], null);
+  const decls = [...an.decls.values()].flat();
+  let bloques;
+  if (isHtml) bloques = scriptBlocks(f.text).map(b => ({tipo: b.tag, linea_inicio: lf(b.start), linea_fin: lf(b.end), kb: +((b.end - b.start) / 1000).toFixed(1), externo: /\bsrc\s*=/i.test(b.attrs), no_js: !isJsScript(b)}));
+  else bloques = [{tipo: 'javascript', linea_inicio: 1, linea_fin: lf(f.text.length), kb: +(f.text.length / 1000).toFixed(1)}];
+  for (const b of bloques) {
+    const fn = [...new Set(decls.filter(d => d.linea >= b.linea_inicio && d.linea <= b.linea_fin).map(d => d.nombre))];
+    b.funciones = fn.length; b.nombres = fn.slice(0, 12);
+  }
+  bloques.sort((x, y) => y.kb - x.kb);
+  return {archivo: f.name, lineas: lf(f.text.length), kb_total: +(f.text.length / 1000).toFixed(1), bloques: bloques.slice(0, 40), total_bloques: bloques.length, errores_de_sintaxis: an.errs.slice(0, 10), nota: 'Ordenado de más pesado a más liviano. Para leer un bloque usa files.lines con esas líneas.'};
+}
+
+async function codeSlim(c, a) {
+  const f = await getFileRow(c.env, a.file), text = (await loadParts(c.env, f.id)).map(p => p.text).join(''), ext = f.name.toLowerCase().split('.').pop();
+  const lines = text.split('\n'), r = {archivo: f.name, caracteres: text.length, lineas: lines.length}, tips = [];
+  try { const m = minifyText(f.name, text); r.minificado = {caracteres: m.length, ahorro: text.length - m.length, porcentaje: Math.round((1 - m.length / Math.max(1, text.length)) * 100)}; if (r.minificado.porcentaje >= 8) tips.push('files.minify crea una copia ' + f.name.replace(/(\.[^.]+)$/, '.min$1') + ' ' + r.minificado.porcentaje + '% más ligera (no toca tu original).'); } catch (e) { r.minificado = e.message; }
+  const lf = lineFn(text), big = [];
+  for (const m of text.matchAll(/data:[a-z\/+.-]+;base64,[A-Za-z0-9+\/=]{1500,}/g)) big.push({linea: lf(m.index), caracteres: m[0].length});
+  if (big.length) { r.datos_incrustados = big.slice(0, 8); tips.push('Hay ' + big.length + ' imagen(es)/dato(s) base64 grandes dentro del código: sácalos a archivos aparte o comprímelos.'); }
+  const norm = lines.map(l => l.trim()), cnt = new Map();
+  norm.forEach((l, i) => { if (l.length >= 30 && !/^[}\])\/*]/.test(l)) { const e = cnt.get(l) || {n: 0, first: i + 1}; e.n++; cnt.set(l, e); } });
+  const rep = [...cnt.entries()].filter(([, e]) => e.n >= 3).sort((x, y) => y[1].n * y[0].length - x[1].n * x[0].length).slice(0, 6).map(([l, e]) => ({veces: e.n, primera_linea: e.first, texto: l.slice(0, 80)}));
+  if (rep.length) { r.lineas_repetidas = rep; tips.push('Hay líneas idénticas repetidas 3+ veces: puede servir una función o variable común.'); }
+  if (['js', 'mjs', 'html', 'htm'].includes(ext)) {
+    const proj = await loadProject(c.env);
+    if (!proj.some(p => p.name === f.name)) proj.push({name: f.name, text});
+    const an = analyzeProject(proj, null), mine = d => d.archivo === f.name;
+    const largas = []; for (const arr of an.decls.values()) for (const d of arr) if (mine(d)) largas.push({nombre: d.nombre, linea: d.linea, lineas: d.fin - d.linea + 1});
+    largas.sort((x, y) => y.lineas - x.lineas); r.funciones_mas_largas = largas.slice(0, 5);
+    if (largas[0] && largas[0].lineas > 80) tips.push('La función «' + largas[0].nombre + '» tiene ' + largas[0].lineas + ' líneas: conviene partirla.');
+    const su = an.sin_uso.filter(x => x.definiciones.some(mine)).map(x => ({nombre: x.nombre, linea: x.definiciones.find(mine).linea}));
+    if (su.length) { r.funciones_sin_uso = su.slice(0, 20); tips.push('Funciones que nadie llama (' + su.length + '): confírmalas con js.quien_llama antes de borrar.'); }
+    const dup = an.duplicadas.filter(x => x.definiciones.some(mine));
+    if (dup.length) { r.definidas_dos_veces = dup.slice(0, 10).map(x => ({nombre: x.nombre, lineas: x.definiciones.filter(mine).map(d => d.linea)})); tips.push('Hay funciones definidas dos veces: js.duplicadas dice cuál sobra.'); }
+    const er = an.errs.filter(e => e.archivo === f.name); if (er.length) r.avisos_sintaxis = er.slice(0, 5);
+  }
+  r.consejos = tips.length ? tips : ['Este archivo ya está bastante limpio.'];
+  return r;
 }
 
 /* ---------- administración ---------- */
