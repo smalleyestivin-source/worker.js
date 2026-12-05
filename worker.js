@@ -5,7 +5,7 @@ import * as acorn from './vendor/acorn.mjs';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.16.0';
+const VERSION = '0.17.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -716,6 +716,7 @@ const TOOLS = {
   'js.sin_uso': {risk: 'read', desc: 'Funciones que nadie llama. Cuenta llamadas, referencias, onclick="..." y nombres dentro de textos. Las que podrían llamarse con un nombre armado (ej. "show"+x) salen aparte como posible_dinamico.', args: 'file? (vacío = todo el proyecto)', run: async (a, c) => { const {proj, only} = await jsScope(c.env, a), an = analyzeProject(proj, null); const f = x => ({nombre: x.nombre, definiciones: x.definiciones.map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin}))}); return {sin_uso: an.sin_uso.filter(x => inOnly(x.definiciones, only)).slice(0, 80).map(f), posible_dinamico: an.dinamico.filter(x => inOnly(x.definiciones, only)).slice(0, 40).map(f), nota: 'Confirma cada una con js.quien_llama antes de borrarla. «posible_dinamico» NO es seguro borrarlo.'}; }},
   'js.quien_llama': {risk: 'read', desc: 'Dónde se usa una función: cada referencia con su archivo, línea y la función donde está.', args: 'nombre, file?', run: async (a, c) => { const nm = need(a.nombre, 'nombre'), {proj} = await jsScope(c.env, a), an = analyzeProject(proj, [nm]); return {nombre: nm, definiciones: (an.decls.get(nm) || []).map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin})), usos: an.sites.get(nm) || [], total_usos: (an.sites.get(nm) || []).length, nota: 'Los usos dentro de su propia función no cuentan (una función que solo se llama a sí misma sí puede borrarse).'}; }},
   'files.cortar_rango': {risk: 'write', desc: 'CORTA un bloque de líneas (desde-hasta) sin límite de texto. Exige el texto exacto de la primera y última línea para no borrar otra cosa, revisa que el archivo siga siendo válido y guarda una copia antes. Se deshace con files.rollback.', args: 'file, desde, hasta, primera (texto exacto de la línea desde), ultima (texto exacto de la línea hasta), note?', run: (a, c) => cutRange(c, a)},
+  'project.resumen': {risk: 'read', desc: 'RESUMEN del proyecto en UNA llamada: archivos y tamaños, funciones, problemas (sin uso, duplicadas), últimos cambios y tareas abiertas. Úsalo al empezar para no pedir cosas una por una.', args: '', run: (a, c) => projectResumen(c.env)},
   'term.run': {risk: 'read', untrusted: true, desc: 'Terminal virtual de SOLO LECTURA sobre los archivos del proyecto (no ejecuta programas). Comandos: echo, ls [prefijo], find texto, stat archivo, cat [-n] archivo, head/tail -n N archivo, wc [-l], grep [-i -n -c -v -E] patrón [archivo], sort [-n -r], uniq [-c], sed s/a/b/g [archivo], diff a b. Se unen con |. Ej: grep -n fetch app.js | head -5', args: 'cmd', run: async (a, c) => ({salida: await termRun(c.env, a.cmd)})},
   'files.list': {risk: 'read', desc: 'Lista los archivos del proyecto (nombre con su ruta, tamaño y versión). Usa prefix para ver solo una carpeta, por ejemplo prefix=src/.', args: 'prefix?, limit? (1-100, por defecto 50)', run: async (a, c) => {
     const pre = String(a.prefix ?? '').trim().toLowerCase().replace(/[%_]/g, ''), lim = Math.floor(num(a.limit, 50, 1, 100));
@@ -1770,6 +1771,26 @@ async function codeSlim(c, a) {
   }
   r.consejos = tips.length ? tips : ['Este archivo ya está bastante limpio.'];
   return r;
+}
+
+/* ----- v0.17: resumen del proyecto en una sola llamada ----- */
+async function projectResumen(env) {
+  const files = (await env.DB.prepare('SELECT id, name, chars, parts FROM files ORDER BY name LIMIT 300').all()).results;
+  const tipos = {}; let total = 0;
+  for (const f of files) { const ext = (f.name.split('.').pop() || '?').toLowerCase(); tipos[ext] = (tipos[ext] || 0) + 1; total += f.chars; }
+  const an = analyzeProject(await loadProject(env), null), porArchivo = {};
+  for (const arr of an.decls.values()) for (const d of arr) porArchivo[d.archivo] = (porArchivo[d.archivo] || 0) + 1;
+  const pesados = files.slice().sort((x, y) => y.chars - x.chars).slice(0, 8).map(f => ({archivo: f.name, kb: +(f.chars / 1000).toFixed(1), funciones: porArchivo[f.name] || 0}));
+  const cambios = (await env.DB.prepare('SELECT f.name AS archivo, h.who, h.t, h.note FROM fhist h JOIN files f ON f.id = h.file ORDER BY h.id DESC LIMIT 10').all()).results;
+  const tareas = (await env.DB.prepare("SELECT COUNT(*) c FROM tasks WHERE status != 'done'").first()).c;
+  return {
+    archivos: files.length, kb_total: +(total / 1000).toFixed(1), por_tipo: tipos,
+    archivos_mas_pesados: pesados, funciones_total: [...an.decls.values()].flat().length,
+    funciones_sin_uso: an.sin_uso.length, funciones_duplicadas: an.duplicadas.length,
+    ultimos_cambios: cambios.map(x => ({archivo: x.archivo, quien: x.who, hace_min: Math.round((Date.now() - x.t) / 60000), nota: x.note})),
+    tareas_abiertas: tareas,
+    consejo: 'Para leer usa files.lines por rangos; para analizar usa js.sin_uso, html.mapa o code.review; para quitar un bloque grande usa files.cortar_rango (solo necesitas sus números de línea y el texto de la primera y última línea).'
+  };
 }
 
 /* ---------- administración ---------- */
