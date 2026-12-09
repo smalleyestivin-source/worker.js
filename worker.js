@@ -5,7 +5,7 @@ import * as acorn from './vendor/acorn.mjs';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.20.0';
+const VERSION = '0.21.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -725,6 +725,8 @@ const TOOLS = {
     const p = await putFileRaw(c.env, 'video-' + nm + '.html', html);
     return {archivo: 'video-' + nm + '.html', id: p.id, nota: 'Guardada. El usuario la previsualiza en el panel (pestaña Proyecto) sobre su video. Para cambiarla, vuelve a guardar con el mismo nombre.'};
   }},
+  'video.cortes': {risk: 'read', desc: 'SUGIERE DÓNDE CORTAR un video a partir de su análisis (analisis-*.json del panel): cambios fuertes de imagen, cambios de color, empieza o termina un silencio. Devuelve segundos candidatos con el motivo.', args: 'analisis (nombre del archivo analisis-*.json)', run: (a, c) => videoCortes(c.env, a)},
+  'video.plan': {risk: 'write', desc: 'GUARDA UN PLAN DE EDICIÓN (plan-NOMBRE.json), validado. conservar: tramos que quedan [{desde,hasta}] en segundos; velocidad: [{desde,hasta,factor 0.25-4}]; efectos: [{desde,hasta,tipo: fundido|blanco_negro|brillo|zoom|texto, texto?}]. Máx. 60 cambios.', args: 'name, plan (JSON: {fuente?, conservar, velocidad?, efectos?})', run: (a, c) => videoPlan(c, a)},
   'term.run': {risk: 'read', untrusted: true, desc: 'Terminal virtual de SOLO LECTURA sobre los archivos del proyecto (no ejecuta programas). Comandos: echo, ls [prefijo], find texto, stat archivo, cat [-n] archivo, head/tail -n N archivo, wc [-l], grep [-i -n -c -v -E] patrón [archivo], sort [-n -r], uniq [-c], sed s/a/b/g [archivo], diff a b. Se unen con |. Ej: grep -n fetch app.js | head -5', args: 'cmd', run: async (a, c) => ({salida: await termRun(c.env, a.cmd)})},
   'files.list': {risk: 'read', desc: 'Lista los archivos del proyecto (nombre con su ruta, tamaño y versión). Usa prefix para ver solo una carpeta, por ejemplo prefix=src/.', args: 'prefix?, limit? (1-100, por defecto 50)', run: async (a, c) => {
     const pre = String(a.prefix ?? '').trim().toLowerCase().replace(/[%_]/g, ''), lim = Math.floor(num(a.limit, 50, 1, 100));
@@ -1799,6 +1801,48 @@ async function projectResumen(env) {
     tareas_abiertas: tareas,
     consejo: 'Para leer usa files.lines por rangos; para analizar usa js.sin_uso, html.mapa o code.review; para quitar un bloque grande usa files.cortar_rango (solo necesitas sus números de línea y el texto de la primera y última línea).'
   };
+}
+
+/* ----- v0.21: sugerir cortes a partir del análisis y guardar un plan de edición validado ----- */
+const hexRgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+async function videoCortes(env, a) {
+  const f = await fileText(env, a.analisis);
+  let j; try { j = JSON.parse(f.text); } catch { throw new Error('Ese archivo no es un análisis de video (usa un analisis-*.json que hiciste en el panel).'); }
+  const ps = Array.isArray(j.por_segundo) ? j.por_segundo : [];
+  if (!ps.length) throw new Error('El análisis no tiene segundos.');
+  const c = [];
+  for (let i = 1; i < ps.length; i++) {
+    const p = ps[i - 1], q = ps[i];
+    const A = hexRgb(p.color), B = hexRgb(q.color), dc = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]);
+    if (q.movimiento >= 35) c.push({t: q.t, motivo: 'mucho movimiento (posible corte de plano)', fuerza: q.movimiento});
+    if (dc > 60) c.push({t: q.t, motivo: 'cambia el color de la imagen', fuerza: Math.round(dc)});
+    if (typeof p.volumen_db === 'number' && typeof q.volumen_db === 'number') {
+      if (p.volumen_db >= -50 && q.volumen_db < -50) c.push({t: q.t, motivo: 'empieza un silencio', fuerza: 50});
+      if (p.volumen_db < -50 && q.volumen_db >= -50) c.push({t: q.t, motivo: 'termina el silencio (entra la voz o la música)', fuerza: 50});
+    }
+  }
+  c.sort((x, y) => x.t - y.t);
+  const out = [];
+  for (const x of c) { const last = out[out.length - 1]; if (last && x.t - last.t < 1) { last.motivos.push(x.motivo); if (x.fuerza > last.fuerza) last.fuerza = x.fuerza; } else out.push({t: x.t, motivos: [x.motivo], fuerza: x.fuerza}); }
+  const top = out.slice().sort((x, y) => y.fuerza - x.fuerza).slice(0, 30).sort((x, y) => x.t - y.t);
+  return {analisis: f.name, cortes_sugeridos: top, nota: 'Son puntos candidatos, no cortes hechos. Decide con la IA y guarda el plan con video.plan. «fuerza» alta = cambio más fuerte.'};
+}
+async function videoPlan(c, a) {
+  const nm = String(need(a.name, 'name')).toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40);
+  let p = a.plan; if (typeof p === 'string') { try { p = JSON.parse(p); } catch { throw new Error('«plan» debe ser JSON válido.'); } }
+  if (!p || typeof p !== 'object') throw new Error('Falta «plan» (JSON con conservar, velocidad y efectos).');
+  const lista = v => Array.isArray(v) ? v : [];
+  const conservar = lista(p.conservar), vel = lista(p.velocidad), efx = lista(p.efectos);
+  if (conservar.length + vel.length + efx.length > 60) throw new Error('Máximo 60 cambios en un plan.');
+  const rango = (x, quien) => { const d = Number(x && x.desde), h = Number(x && x.hasta); if (!isFinite(d) || !isFinite(h) || d < 0 || h <= d) throw new Error(quien + ': «desde» y «hasta» deben ser segundos, con hasta mayor que desde.'); return {desde: d, hasta: h}; };
+  const TIPOS = ['fundido', 'blanco_negro', 'brillo', 'zoom', 'texto'];
+  const cons = conservar.map(x => rango(x, 'conservar'));
+  const vels = vel.map(x => { const r = rango(x, 'velocidad'), f = Number(x.factor); if (!(f >= 0.25 && f <= 4)) throw new Error('velocidad: «factor» debe estar entre 0.25 (lento) y 4 (rápido).'); return {...r, factor: f}; });
+  const efs = efx.map(x => { const r = rango(x, 'efectos'); if (!TIPOS.includes(x.tipo)) throw new Error('efectos: «tipo» debe ser uno de: ' + TIPOS.join(', ') + '.'); return {...r, tipo: x.tipo, texto: x.texto ? clip(String(x.texto), 200) : undefined}; });
+  const plan = {fuente: clip(String(p.fuente || ''), 120), conservar: cons, velocidad: vels, efectos: efs, creado: new Date().toISOString()};
+  const dur = cons.reduce((s2, x) => s2 + (x.hasta - x.desde), 0);
+  const pf = await putFileRaw(c.env, 'plan-' + nm + '.json', JSON.stringify(plan, null, 1));
+  return {archivo: 'plan-' + nm + '.json', id: pf.id, tramos_conservados: cons.length, segundos_conservados: +dur.toFixed(2), velocidades: vels.length, efectos: efs.length, nota: 'Plan guardado y validado. Todavía no se aplica: falta el motor de edición de video.'};
 }
 
 /* ---------- administración ---------- */
