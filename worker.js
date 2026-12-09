@@ -5,7 +5,7 @@ import * as acorn from './vendor/acorn.mjs';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.18.0';
+const VERSION = '0.19.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -717,6 +717,14 @@ const TOOLS = {
   'js.quien_llama': {risk: 'read', desc: 'Dónde se usa una función: cada referencia con su archivo, línea y la función donde está.', args: 'nombre, file?', run: async (a, c) => { const nm = need(a.nombre, 'nombre'), {proj} = await jsScope(c.env, a), an = analyzeProject(proj, [nm]); return {nombre: nm, definiciones: (an.decls.get(nm) || []).map(y => ({archivo: y.archivo, linea: y.linea, fin: y.fin})), usos: an.sites.get(nm) || [], total_usos: (an.sites.get(nm) || []).length, nota: 'Los usos dentro de su propia función no cuentan (una función que solo se llama a sí misma sí puede borrarse).'}; }},
   'files.cortar_rango': {risk: 'write', desc: 'CORTA un bloque de líneas (desde-hasta) sin límite de texto. Exige el texto exacto de la primera y última línea para no borrar otra cosa, revisa que el archivo siga siendo válido y guarda una copia antes. Se deshace con files.rollback.', args: 'file, desde, hasta, primera (texto exacto de la línea desde), ultima (texto exacto de la línea hasta), note?', run: (a, c) => cutRange(c, a)},
   'project.resumen': {risk: 'read', desc: 'RESUMEN del proyecto en UNA llamada: archivos y tamaños, funciones, problemas (sin uso, duplicadas), últimos cambios y tareas abiertas. Úsalo al empezar para no pedir cosas una por una.', args: '', run: (a, c) => projectResumen(c.env)},
+  'video.componer': {risk: 'write', desc: 'EDITOR DE VIDEO con HTML/CSS: guarda una COMPOSICIÓN (títulos, subtítulos, gráficos, animaciones) como archivo video-NOMBRE.html. Sobre el video, cada elemento con data-start y data-end (segundos) aparece solo en ese rango. En CSS puedes usar var(--p) (0 a 1, avance del elemento) y var(--t) (segundos desde que entró). Sin scripts externos ni red (queda bloqueado). Máx. 60 000 caracteres.', args: 'name, html', run: async (a, c) => {
+    const nm = String(need(a.name, 'name')).toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40);
+    const html = String(need(a.html, 'html'));
+    if (html.length > 60000) throw new Error('La composición pasa de 60 000 caracteres.');
+    if (!/<[a-z]/i.test(html)) throw new Error('Eso no parece HTML.');
+    const p = await putFileRaw(c.env, 'video-' + nm + '.html', html);
+    return {archivo: 'video-' + nm + '.html', id: p.id, nota: 'Guardada. El usuario la previsualiza en el panel (pestaña Proyecto) sobre su video. Para cambiarla, vuelve a guardar con el mismo nombre.'};
+  }},
   'term.run': {risk: 'read', untrusted: true, desc: 'Terminal virtual de SOLO LECTURA sobre los archivos del proyecto (no ejecuta programas). Comandos: echo, ls [prefijo], find texto, stat archivo, cat [-n] archivo, head/tail -n N archivo, wc [-l], grep [-i -n -c -v -E] patrón [archivo], sort [-n -r], uniq [-c], sed s/a/b/g [archivo], diff a b. Se unen con |. Ej: grep -n fetch app.js | head -5', args: 'cmd', run: async (a, c) => ({salida: await termRun(c.env, a.cmd)})},
   'files.list': {risk: 'read', desc: 'Lista los archivos del proyecto (nombre con su ruta, tamaño y versión). Usa prefix para ver solo una carpeta, por ejemplo prefix=src/.', args: 'prefix?, limit? (1-100, por defecto 50)', run: async (a, c) => {
     const pre = String(a.prefix ?? '').trim().toLowerCase().replace(/[%_]/g, ''), lim = Math.floor(num(a.limit, 50, 1, 100));
@@ -2081,6 +2089,7 @@ nav#tabs .bd{position:absolute;top:2px;left:calc(50% + 6px);background:var(--r);
 <div class="panel" data-t="conectores"><h2>➕ Añadir conector</h2><div class="row"><select id="cpre" style="flex:1"></select></div><div class="row"><input id="cn" placeholder="nombre (ej. render)" style="flex:1;min-width:140px"><select id="ck"></select></div><div class="row"><input id="cu" placeholder="https://tu-servidor.onrender.com" style="flex:1;min-width:220px"></div><div class="row"><input id="ce" placeholder="Secreto CONN_… (opcional)" style="flex:1;min-width:180px"><select id="cm"><option value="bearer">Authorization: Bearer</option><option value="none">Sin autenticación</option><option value="header:x-api-key">Header x-api-key</option><option value="query:key">Parámetro ?key=</option></select></div><div class="row"><input id="cnote" placeholder="Notas (opcional)" style="flex:1;min-width:160px"><button class="pri" id="cadd">Guardar</button></div><div class="err" id="cerr"></div><p><small>Para usar una clave: en Cloudflare → Workers → worker-js → Settings → Variables and Secrets, crea un secreto con el nombre que pongas arriba (empieza con CONN_). Los conectores de pagos solo los usa tu app: las IA no pueden llamarlos.</small></p></div>
 <div class="panel" data-t="conectores"><h2>🛠️ Mis herramientas</h2><p>Herramientas que combinan otras ya existentes en pasos (no ejecutan código nuevo). Las usas tú y tus IA con <b>custom.nombre</b>. Una IA también puede proponer las suyas con <b>tools.create</b> y tú las apruebas con un botón.</p><div id="cts"></div></div>
 <div class="panel" data-t="conectores"><h2>➕ Crear herramienta</h2><div class="row"><input id="ctn" placeholder="nombre (ej. estado_servidor)" style="flex:1;min-width:150px"><input id="ctp" placeholder="parámetros (ej. id, texto)" style="flex:1;min-width:150px"></div><div class="row"><input id="ctd" placeholder="Qué hace (una frase)" style="flex:1;min-width:220px"></div><p><small>Atajo para llamar a un conector:</small></p><div class="row"><select id="ctcn"></select><select id="ctcm"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select><input id="ctcp" placeholder="/ruta/{{id}}" style="flex:1;min-width:120px"><button id="ctcg">Generar pasos</button></div><textarea id="ctst" rows="6" placeholder='Pasos en JSON: [{"tool":"connectors.test","args":{"name":"render"}}]'></textarea><div class="row"><button class="pri" id="ctsv">Guardar herramienta</button></div><div class="err" id="cterr"></div><p><small>Dentro de los pasos puedes escribir {{parametro}} y {{prev}} (el resultado del paso anterior). Si un paso es delicado (por ejemplo enviar datos con POST), cada vez que se use te pedirá aprobación con un botón.</small></p></div>
+<div class="panel" data-t="proyecto"><h2>🎬 Vista previa de una composición</h2><p><small>Pon tu video y elige una composición (video-*.html que hicieron las IA). El texto y las animaciones se ven encima del video, en el mismo tiempo. Cada elemento con data-start y data-end aparece solo en ese rango. Nada de la composición puede tocar tu app ni salir a internet.</small></p><div class="row"><input type="file" id="cpv" accept="video/*"><select id="cpf"></select><button class="pri" id="cpgo">Ver</button></div><div id="cpbox" style="position:relative;max-width:640px;aspect-ratio:16/9;background:#000;display:none"><video id="cpvid" controls style="position:absolute;inset:0;width:100%;height:100%"></video><iframe id="cpfr" sandbox="allow-scripts" style="position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;pointer-events:none"></iframe></div><div id="cpst"></div></div>
 <div class="panel" data-t="proyecto"><h2>🎞️ Analizar un video (colores y sonido)</h2><p><small>Elige un video corto (máx. 15 min). Se analiza en tu tablet, sin servicios externos, y se guarda en el proyecto como analisis-NOMBRE.json. Las IA lo leen con files.read. Fondo oscuro, movimiento y volumen por segundo, y los segmentos donde cambia la imagen o el sonido.</small></p><div class="row"><input type="file" id="vf" accept="video/*"><button class="pri" id="vgo">Analizar</button></div><div id="vst"></div></div>
 <div class="panel" data-t="proyecto"><h2><span class="dot" id="dot2"></span>📡 Actividad de las IA en vivo</h2><p id="fst"><small>Aquí ves lo que las IA ejecutan, sin llenar el chat.</small></p><div id="feed"></div></div>
 <div class="panel" data-t="proyecto"><h2>📁 Proyecto en vivo</h2><p>Qué hace cada IA ahora y los cambios que han hecho al archivo. Puedes deshacer cualquier cambio.</p>
@@ -2100,7 +2109,7 @@ function api(a,b){return fetch('/admin/api/'+a,{method:'POST',headers:{'content-
 function ago(t){var s=Math.max(0,(Date.now()-t)/1000);return s<60?'ahora':s<3600?Math.floor(s/60)+' min':s<86400?Math.floor(s/3600)+' h':Math.floor(s/86400)+' d'}
 function fill(box,rows,draw){box.replaceChildren();if(!rows.length){box.appendChild(el('p','Nada por ahora.'));return}rows.forEach(function(r){var d=el('div',null,'item');draw(d,r);box.appendChild(d)})}
 function refresh(){
- team();proj();avisos();conn();grant();wake();ctools();feed();clk();
+ team();proj();avisos();conn();grant();wake();ctools();feed();clk();cpLoadList();
  api('approvals').then(function(rows){fill($('#aps'),rows.filter(function(r){return r.status==='pending'}).concat(rows.filter(function(r){return r.status!=='pending'}).slice(0,5)),function(d,r){
   d.appendChild(el('b',r.tool+' · '+r.label+' · '+ago(r.created)));d.appendChild(el('span',' '+r.status,'tag'));d.appendChild(el('pre',r.args));
   if(r.status==='pending'){var w=el('div',null,'row');var a=el('button','Aprobar','ok'),n=el('button','Rechazar','no');
@@ -2411,6 +2420,35 @@ function vidAnalyze(file,pr){
     });
   });
 }
+
+var CPF_CSP="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src blob: data:; script-src 'unsafe-inline'";
+var CPRUN="<scr"+"ipt>(function(){var els=[];function scan(){els=Array.prototype.slice.call(document.querySelectorAll('[data-start][data-end]'))}window.addEventListener('message',function(e){var d=e.data;if(!d||d.k!=='t')return;var t=Number(d.t)||0;els.forEach(function(el){var a=Number(el.getAttribute('data-start')),b=Number(el.getAttribute('data-end'));var on=t>=a&&t<b;el.style.display=on?'':'none';if(on){var len=Math.max(0.001,b-a),p=Math.min(1,Math.max(0,(t-a)/len));el.style.setProperty('--p',p.toFixed(4));el.style.setProperty('--t',(t-a).toFixed(3))}})});document.addEventListener('DOMContentLoaded',scan);scan();})();</scr"+"ipt>";
+function cpBuild(html){
+  var meta='<meta http-equiv="Content-Security-Policy" content="'+CPF_CSP+'">';
+  var base='<style>html,body{margin:0;background:transparent;width:100%;height:100%;overflow:hidden}[data-start]{position:absolute}</style>';
+  if(/<head[^>]*>/i.test(html))html=html.replace(/<head[^>]*>/i,function(m){return m+meta+base});
+  else html=meta+base+html;
+  if(/<\\/body>/i.test(html))html=html.replace(/<\\/body>/i,CPRUN+'</body>');else html=html+CPRUN;
+  return html;
+}
+function cpLoadList(){api('file-list').then(function(d){var sel=$('#cpf');sel.replaceChildren();var rows=(d.files||d.archivos||d||[]);if(!Array.isArray(rows))rows=[];rows.filter(function(x){return /^video-.*\\.html$/i.test(x.name)}).forEach(function(x){var o=el('option',x.name);o.value=x.id;sel.appendChild(o)});if(!sel.options.length){var o2=el('option','(no hay composiciones)');o2.value='';sel.appendChild(o2)}}).catch(function(){})}
+$('#cpgo').onclick=function(){
+  var vf=$('#cpv').files[0],id=$('#cpf').value,st=$('#cpst');st.className='';
+  if(!vf){alert('Elige el video primero');return}
+  if(!id){alert('No hay composiciones: pide a una IA que las haga con video.componer');return}
+  st.textContent='Cargando…';
+  api('file-get',{id:id}).then(function(r){
+    if(r.error)throw new Error(r.error);
+    var box=$('#cpbox'),v=$('#cpvid'),fr=$('#cpfr');
+    box.style.display='block';
+    v.src=URL.createObjectURL(vf);
+    fr.srcdoc=cpBuild(r.text||'');
+    var tick=function(){try{if(fr.contentWindow)fr.contentWindow.postMessage({k:'t',t:v.currentTime},'*')}catch(e){}};
+    v.ontimeupdate=tick;v.onseeked=tick;v.onplay=function(){var loop=function(){if(v.paused||v.ended){tick();return}tick();requestAnimationFrame(loop)};loop()};
+    fr.onload=tick;
+    st.className='good';st.textContent='Dale play al video. Las capas aparecen en su tiempo.';
+  }).catch(function(e){st.className='err';st.textContent=e.message||String(e)})
+};
 function openExt(id){api('preview-link',{id:id}).then(function(x){if(window.UABNative&&UABNative.openExternal){UABNative.openExternal(x.url)}else{window.open(x.url,'_blank','noopener')}}).catch(function(e){alert(e.message)})}
 $('#lext').onclick=function(){if(LIVE)openExt(LIVE.id)};
 var T0='inicio';try{T0=sessionStorage.getItem('uab_tab')||'inicio'}catch(e){}showTab(T0);
