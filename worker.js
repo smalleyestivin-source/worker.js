@@ -5,7 +5,7 @@ import * as acorn from './vendor/acorn.mjs';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.19.0';
+const VERSION = '0.20.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -2089,7 +2089,7 @@ nav#tabs .bd{position:absolute;top:2px;left:calc(50% + 6px);background:var(--r);
 <div class="panel" data-t="conectores"><h2>➕ Añadir conector</h2><div class="row"><select id="cpre" style="flex:1"></select></div><div class="row"><input id="cn" placeholder="nombre (ej. render)" style="flex:1;min-width:140px"><select id="ck"></select></div><div class="row"><input id="cu" placeholder="https://tu-servidor.onrender.com" style="flex:1;min-width:220px"></div><div class="row"><input id="ce" placeholder="Secreto CONN_… (opcional)" style="flex:1;min-width:180px"><select id="cm"><option value="bearer">Authorization: Bearer</option><option value="none">Sin autenticación</option><option value="header:x-api-key">Header x-api-key</option><option value="query:key">Parámetro ?key=</option></select></div><div class="row"><input id="cnote" placeholder="Notas (opcional)" style="flex:1;min-width:160px"><button class="pri" id="cadd">Guardar</button></div><div class="err" id="cerr"></div><p><small>Para usar una clave: en Cloudflare → Workers → worker-js → Settings → Variables and Secrets, crea un secreto con el nombre que pongas arriba (empieza con CONN_). Los conectores de pagos solo los usa tu app: las IA no pueden llamarlos.</small></p></div>
 <div class="panel" data-t="conectores"><h2>🛠️ Mis herramientas</h2><p>Herramientas que combinan otras ya existentes en pasos (no ejecutan código nuevo). Las usas tú y tus IA con <b>custom.nombre</b>. Una IA también puede proponer las suyas con <b>tools.create</b> y tú las apruebas con un botón.</p><div id="cts"></div></div>
 <div class="panel" data-t="conectores"><h2>➕ Crear herramienta</h2><div class="row"><input id="ctn" placeholder="nombre (ej. estado_servidor)" style="flex:1;min-width:150px"><input id="ctp" placeholder="parámetros (ej. id, texto)" style="flex:1;min-width:150px"></div><div class="row"><input id="ctd" placeholder="Qué hace (una frase)" style="flex:1;min-width:220px"></div><p><small>Atajo para llamar a un conector:</small></p><div class="row"><select id="ctcn"></select><select id="ctcm"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select><input id="ctcp" placeholder="/ruta/{{id}}" style="flex:1;min-width:120px"><button id="ctcg">Generar pasos</button></div><textarea id="ctst" rows="6" placeholder='Pasos en JSON: [{"tool":"connectors.test","args":{"name":"render"}}]'></textarea><div class="row"><button class="pri" id="ctsv">Guardar herramienta</button></div><div class="err" id="cterr"></div><p><small>Dentro de los pasos puedes escribir {{parametro}} y {{prev}} (el resultado del paso anterior). Si un paso es delicado (por ejemplo enviar datos con POST), cada vez que se use te pedirá aprobación con un botón.</small></p></div>
-<div class="panel" data-t="proyecto"><h2>🎬 Vista previa de una composición</h2><p><small>Pon tu video y elige una composición (video-*.html que hicieron las IA). El texto y las animaciones se ven encima del video, en el mismo tiempo. Cada elemento con data-start y data-end aparece solo en ese rango. Nada de la composición puede tocar tu app ni salir a internet.</small></p><div class="row"><input type="file" id="cpv" accept="video/*"><select id="cpf"></select><button class="pri" id="cpgo">Ver</button></div><div id="cpbox" style="position:relative;max-width:640px;aspect-ratio:16/9;background:#000;display:none"><video id="cpvid" controls style="position:absolute;inset:0;width:100%;height:100%"></video><iframe id="cpfr" sandbox="allow-scripts" style="position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;pointer-events:none"></iframe></div><div id="cpst"></div></div>
+<div class="panel" data-t="proyecto"><h2>🎬 Vista previa de una composición</h2><p><small>Pon tu video y elige una composición (video-*.html que hicieron las IA). El texto y las animaciones se ven encima del video, en el mismo tiempo. Cada elemento con data-start y data-end aparece solo en ese rango. Nada de la composición puede tocar tu app ni salir a internet.</small></p><div class="row"><input type="file" id="cpv" accept="video/*"><select id="cpf"></select><button class="pri" id="cpgo">Ver</button></div><div id="cpbox" style="position:relative;max-width:640px;aspect-ratio:16/9;background:#000;display:none"><video id="cpvid" controls style="position:absolute;inset:0;width:100%;height:100%"></video><iframe id="cpfr" sandbox="allow-scripts" style="position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;pointer-events:none"></iframe></div><div class="row"><input id="cpt" placeholder="segundos, ej. 1, 3.5, 5 (vacío = automático)" style="flex:1;min-width:200px"><button id="cpsh">Hacer hoja de fotogramas</button></div><div id="cpsh2"></div><div id="cpst"></div></div>
 <div class="panel" data-t="proyecto"><h2>🎞️ Analizar un video (colores y sonido)</h2><p><small>Elige un video corto (máx. 15 min). Se analiza en tu tablet, sin servicios externos, y se guarda en el proyecto como analisis-NOMBRE.json. Las IA lo leen con files.read. Fondo oscuro, movimiento y volumen por segundo, y los segmentos donde cambia la imagen o el sonido.</small></p><div class="row"><input type="file" id="vf" accept="video/*"><button class="pri" id="vgo">Analizar</button></div><div id="vst"></div></div>
 <div class="panel" data-t="proyecto"><h2><span class="dot" id="dot2"></span>📡 Actividad de las IA en vivo</h2><p id="fst"><small>Aquí ves lo que las IA ejecutan, sin llenar el chat.</small></p><div id="feed"></div></div>
 <div class="panel" data-t="proyecto"><h2>📁 Proyecto en vivo</h2><p>Qué hace cada IA ahora y los cambios que han hecho al archivo. Puedes deshacer cualquier cambio.</p>
@@ -2442,12 +2442,76 @@ $('#cpgo').onclick=function(){
     var box=$('#cpbox'),v=$('#cpvid'),fr=$('#cpfr');
     box.style.display='block';
     v.src=URL.createObjectURL(vf);
-    fr.srcdoc=cpBuild(r.text||'');
+    CPCUR=r.text||'';fr.srcdoc=cpBuild(r.text||'');
     var tick=function(){try{if(fr.contentWindow)fr.contentWindow.postMessage({k:'t',t:v.currentTime},'*')}catch(e){}};
     v.ontimeupdate=tick;v.onseeked=tick;v.onplay=function(){var loop=function(){if(v.paused||v.ended){tick();return}tick();requestAnimationFrame(loop)};loop()};
     fr.onload=tick;
     st.className='good';st.textContent='Dale play al video. Las capas aparecen en su tiempo.';
   }).catch(function(e){st.className='err';st.textContent=e.message||String(e)})
+};
+
+var CPCUR='';
+function cpSeek(v,t){return new Promise(function(ok){var done=false;function f(){if(done)return;done=true;v.removeEventListener('seeked',f);ok()}v.addEventListener('seeked',f);v.currentTime=Math.min(Math.max(0,t),Math.max(0,(v.duration||0)-0.05))})}
+function cpStates(doc,t){var els=doc.querySelectorAll('[data-start][data-end]');for(var i=0;i<els.length;i++){var e2=els[i],a=Number(e2.getAttribute('data-start')),b=Number(e2.getAttribute('data-end')),on=t>=a&&t<b;e2.style.display=on?'':'none';if(on){var len=Math.max(0.001,b-a),p=Math.min(1,Math.max(0,(t-a)/len));e2.style.setProperty('--p',p.toFixed(4));e2.style.setProperty('--t',(t-a).toFixed(3))}}}
+function cpOverlay(comp,t,W,H){
+  try{
+    var doc=new DOMParser().parseFromString(comp,'text/html');cpStates(doc,t);
+    var css='',sts=doc.querySelectorAll('style');for(var i=0;i<sts.length;i++)css+=sts[i].textContent;
+    var inner='',kids=doc.body?doc.body.childNodes:[],ser=new XMLSerializer();for(var k=0;k<kids.length;k++)inner+=ser.serializeToString(kids[k]);
+    var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+W+'" height="'+H+'"><foreignObject x="0" y="0" width="'+W+'" height="'+H+'"><div xmlns="http://www.w3.org/1999/xhtml" style="position:relative;width:'+W+'px;height:'+H+'px;overflow:hidden"><style>'+css+'</style>'+inner+'</div></foreignObject></svg>';
+    var img=new Image();img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+    return img.decode().then(function(){return img},function(){return null});
+  }catch(e){return Promise.resolve(null)}
+}
+function fmtT(t){var m=Math.floor(t/60),s=(t%60).toFixed(1);return m+':'+(s.length<4?'0'+s:s)}
+function cpTimes(comp,txt){
+  var t=(txt||'').trim();
+  if(t)return t.split(/[ ,;]+/).map(Number).filter(function(x){return isFinite(x)&&x>=0}).slice(0,12);
+  var els=new DOMParser().parseFromString(comp,'text/html').querySelectorAll('[data-start][data-end]'),ts=[];
+  for(var i=0;i<els.length;i++){var a=Number(els[i].getAttribute('data-start')),b=Number(els[i].getAttribute('data-end'));if(isFinite(a)&&isFinite(b)){ts.push(a+0.2);ts.push((a+b)/2)}}
+  ts=ts.filter(function(x,k){return ts.indexOf(x)===k}).sort(function(x,y){return x-y});
+  return ts.slice(0,12);
+}
+function cpSheet(v,comp,times,pr){
+  var W=320,H=180,G=4,cols=Math.min(3,times.length),rows=Math.ceil(times.length/cols);
+  var out=document.createElement('canvas');out.width=cols*W+(cols-1)*G;out.height=rows*H+(rows-1)*G;
+  var ctx=out.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,out.width,out.height);
+  var cell=document.createElement('canvas');cell.width=W;cell.height=H;var cc=cell.getContext('2d');
+  var chain=Promise.resolve();
+  times.forEach(function(t,idx){
+    chain=chain.then(function(){
+      pr('Fotograma '+(idx+1)+' de '+times.length+' ('+fmtT(t)+')');
+      return cpSeek(v,t).then(function(){
+        cc.fillStyle='#000';cc.fillRect(0,0,W,H);cc.drawImage(v,0,0,W,H);
+        return cpOverlay(comp,t,W,H).then(function(img){if(img)cc.drawImage(img,0,0,W,H)});
+      }).then(function(){
+        var x=(idx%cols)*(W+G),y=Math.floor(idx/cols)*(H+G);
+        ctx.drawImage(cell,x,y);
+        ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(x+6,y+H-26,70,20);ctx.fillStyle='#fff';ctx.font='13px sans-serif';ctx.fillText(fmtT(t),x+12,y+H-11);
+      });
+    });
+  });
+  return chain.then(function(){return out});
+}
+$('#cpsh').onclick=function(){
+  var v=$('#cpvid'),st=$('#cpst');
+  if(!CPCUR||!v.src){alert('Primero pon el video y dale Ver a una composición');return}
+  var times=cpTimes(CPCUR,$('#cpt').value);
+  if(!times.length){alert('No hay tiempos. Escribe segundos, por ejemplo: 1, 3, 5');return}
+  st.className='';st.textContent='Haciendo la hoja…';v.pause();
+  cpSheet(v,CPCUR,times,function(m){st.textContent=m}).then(function(cv){
+    return new Promise(function(ok,no){cv.toBlob(function(bl){bl?ok(bl):no(new Error('El navegador no dejó crear la imagen.'))},'image/jpeg',0.85)});
+  }).then(function(bl){
+    return new Promise(function(ok){var rd=new FileReader();rd.onload=function(){ok({blob:bl,b64:String(rd.result).split(',')[1]})};rd.readAsDataURL(bl)});
+  }).then(function(x){
+    var box=$('#cpsh2');box.replaceChildren();
+    var img=document.createElement('img');img.src=URL.createObjectURL(x.blob);img.style.maxWidth='100%';box.appendChild(img);
+    var nm='hoja-'+new Date().toISOString().slice(0,16).replace(/[^0-9]/g,'')+'.jpg';
+    var b=el('button','Guardar en la tablet','pri');
+    b.onclick=function(){if(window.UABNative&&UABNative.saveBase64){UABNative.saveBase64(nm,'image/jpeg',x.b64)}else{var a=document.createElement('a');a.href=URL.createObjectURL(x.blob);a.download=nm;a.click()}};
+    box.appendChild(b);box.appendChild(el('small','  Adjúntala en el chat de la IA para que la revise.'));
+    st.className='good';st.textContent='Hoja lista con '+times.length+' fotogramas.';
+  }).catch(function(e){st.className='err';st.textContent=e.message||String(e)});
 };
 function openExt(id){api('preview-link',{id:id}).then(function(x){if(window.UABNative&&UABNative.openExternal){UABNative.openExternal(x.url)}else{window.open(x.url,'_blank','noopener')}}).catch(function(e){alert(e.message)})}
 $('#lext').onclick=function(){if(LIVE)openExt(LIVE.id)};
