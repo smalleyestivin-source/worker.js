@@ -5,7 +5,7 @@ import * as acorn from './vendor/acorn.mjs';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.17.0';
+const VERSION = '0.18.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -2081,6 +2081,7 @@ nav#tabs .bd{position:absolute;top:2px;left:calc(50% + 6px);background:var(--r);
 <div class="panel" data-t="conectores"><h2>➕ Añadir conector</h2><div class="row"><select id="cpre" style="flex:1"></select></div><div class="row"><input id="cn" placeholder="nombre (ej. render)" style="flex:1;min-width:140px"><select id="ck"></select></div><div class="row"><input id="cu" placeholder="https://tu-servidor.onrender.com" style="flex:1;min-width:220px"></div><div class="row"><input id="ce" placeholder="Secreto CONN_… (opcional)" style="flex:1;min-width:180px"><select id="cm"><option value="bearer">Authorization: Bearer</option><option value="none">Sin autenticación</option><option value="header:x-api-key">Header x-api-key</option><option value="query:key">Parámetro ?key=</option></select></div><div class="row"><input id="cnote" placeholder="Notas (opcional)" style="flex:1;min-width:160px"><button class="pri" id="cadd">Guardar</button></div><div class="err" id="cerr"></div><p><small>Para usar una clave: en Cloudflare → Workers → worker-js → Settings → Variables and Secrets, crea un secreto con el nombre que pongas arriba (empieza con CONN_). Los conectores de pagos solo los usa tu app: las IA no pueden llamarlos.</small></p></div>
 <div class="panel" data-t="conectores"><h2>🛠️ Mis herramientas</h2><p>Herramientas que combinan otras ya existentes en pasos (no ejecutan código nuevo). Las usas tú y tus IA con <b>custom.nombre</b>. Una IA también puede proponer las suyas con <b>tools.create</b> y tú las apruebas con un botón.</p><div id="cts"></div></div>
 <div class="panel" data-t="conectores"><h2>➕ Crear herramienta</h2><div class="row"><input id="ctn" placeholder="nombre (ej. estado_servidor)" style="flex:1;min-width:150px"><input id="ctp" placeholder="parámetros (ej. id, texto)" style="flex:1;min-width:150px"></div><div class="row"><input id="ctd" placeholder="Qué hace (una frase)" style="flex:1;min-width:220px"></div><p><small>Atajo para llamar a un conector:</small></p><div class="row"><select id="ctcn"></select><select id="ctcm"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select><input id="ctcp" placeholder="/ruta/{{id}}" style="flex:1;min-width:120px"><button id="ctcg">Generar pasos</button></div><textarea id="ctst" rows="6" placeholder='Pasos en JSON: [{"tool":"connectors.test","args":{"name":"render"}}]'></textarea><div class="row"><button class="pri" id="ctsv">Guardar herramienta</button></div><div class="err" id="cterr"></div><p><small>Dentro de los pasos puedes escribir {{parametro}} y {{prev}} (el resultado del paso anterior). Si un paso es delicado (por ejemplo enviar datos con POST), cada vez que se use te pedirá aprobación con un botón.</small></p></div>
+<div class="panel" data-t="proyecto"><h2>🎞️ Analizar un video (colores y sonido)</h2><p><small>Elige un video corto (máx. 15 min). Se analiza en tu tablet, sin servicios externos, y se guarda en el proyecto como analisis-NOMBRE.json. Las IA lo leen con files.read. Fondo oscuro, movimiento y volumen por segundo, y los segmentos donde cambia la imagen o el sonido.</small></p><div class="row"><input type="file" id="vf" accept="video/*"><button class="pri" id="vgo">Analizar</button></div><div id="vst"></div></div>
 <div class="panel" data-t="proyecto"><h2><span class="dot" id="dot2"></span>📡 Actividad de las IA en vivo</h2><p id="fst"><small>Aquí ves lo que las IA ejecutan, sin llenar el chat.</small></p><div id="feed"></div></div>
 <div class="panel" data-t="proyecto"><h2>📁 Proyecto en vivo</h2><p>Qué hace cada IA ahora y los cambios que han hecho al archivo. Puedes deshacer cualquier cambio.</p>
 <h2>IAs conectadas</h2><div id="ais"></div>
@@ -2333,9 +2334,83 @@ function feed(){api('feed',{limit:40}).then(function(d){FEEDW=d.working;['#dot1'
  var b=$('#feed');b.replaceChildren();if(!d.rows.length){b.appendChild(el('p','Nada por ahora.'));return}
  d.rows.forEach(function(r){var x=el('div',null,'fe'),ok=r.status==='ok';x.appendChild(el('b',(ok?'✓ ':r.status==='pending'?'⏳ ':'✗ ')+(r.label||'?')+' · '+r.tool));x.appendChild(el('span',' · hace '+ago(r.t)+' · '+(r.ms||0)+' ms','tag'));if(r.detail)x.appendChild(el('div',r.detail.slice(0,320),'')).className='';x.lastChild&&(x.lastChild.style&&(x.lastChild.style.color='var(--m)'));b.appendChild(x)})}).catch(function(){})}
 
+
+$('#vgo').onclick=function(){var f=$('#vf').files[0];if(!f){alert('Elige un video primero');return}var st=$('#vst');st.className='';st.textContent='Analizando…';
+ vidAnalyze(f,function(m){st.textContent=m}).then(function(res){var nm='analisis-'+f.name.replace(/\\.[^.]+$/,'').replace(/[^\\w-]/g,'_')+'.json';return api('file-put',{name:nm,text:JSON.stringify(res)}).then(function(r){if(r.error)throw new Error(r.error);st.className='good';st.textContent='Listo: '+res.segmentos.length+' segmentos guardados como '+nm+'.';proj()})}).catch(function(e){st.className='err';st.textContent=e.message||String(e)})};
 function clk(){api('clock-get').then(function(d){$('#ckst').replaceChildren(el('div',d.on?'🕰️ Activo: las IA ven '+new Date(d.app).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})+' (ritmo '+d.speed+', '+d.atraso_min+' min atrasado). La hora real es '+new Date(d.real).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'.':'Apagado: las IA ven la hora real.',d.on?'good':''))}).catch(fail)}
 $('#ckon').onclick=function(){api('clock-set',{speed:Number($('#cks').value),delay_min:Number($('#ckd').value)}).then(clk).catch(function(e){alert(e.message)})};
 $('#ckoff').onclick=function(){api('clock-off',{}).then(clk)};
+
+function hxc(v){var s=Math.round(v).toString(16);return s.length<2?'0'+s:s}
+function vidFrames(file,pr){
+  return new Promise(function(ok,no){
+    var url=URL.createObjectURL(file),v=document.createElement('video');
+    v.muted=true;v.preload='auto';v.src=url;
+    var cv=document.createElement('canvas');cv.width=64;cv.height=36;var cx=cv.getContext('2d',{willReadFrequently:true});
+    v.onerror=function(){no(new Error('No pude leer ese video. Prueba con MP4 (H.264).'))};
+    v.onloadedmetadata=function(){
+      var d=v.duration;
+      if(!isFinite(d)||d<=0){no(new Error('No pude leer la duración del video.'));return}
+      if(d>900){no(new Error('El video dura más de 15 minutos. Córtalo en partes.'));return}
+      var n=Math.max(0,Math.round(d)-1),i=0,prev=null,frames=[];
+      v.onseeked=function(){
+        cx.drawImage(v,0,0,64,36);
+        var px=cx.getImageData(0,0,64,36).data,cnt=px.length/4,r=0,g=0,b=0,mot=0,q;
+        for(q=0;q<px.length;q+=4){r+=px[q];g+=px[q+1];b+=px[q+2]}
+        r/=cnt;g/=cnt;b/=cnt;
+        if(prev){for(q=0;q<px.length;q+=4)mot+=Math.abs(px[q]-prev[q])+Math.abs(px[q+1]-prev[q+1])+Math.abs(px[q+2]-prev[q+2]);mot=mot/(cnt*3)}
+        prev=px.slice(0);
+        frames.push({t:i,r:r,g:g,b:b,brillo:Math.round(0.299*r+0.587*g+0.114*b),movimiento:Math.round(mot)});
+        pr('Imagen: segundo '+(i+1)+' de '+(n+1));
+        i++;
+        if(i>n){URL.revokeObjectURL(url);ok(frames)}else{v.currentTime=Math.min(i,d-0.05)}
+      };
+      v.currentTime=0;
+    };
+    v.load();
+  });
+}
+function vidAudio(file,pr){
+  pr('Leyendo el sonido…');
+  return file.arrayBuffer().then(function(buf){
+    var AC=window.AudioContext||window.webkitAudioContext,ac=new AC();
+    return ac.decodeAudioData(buf).then(function(ab){
+      var ch=ab.getChannelData(0),sr=ab.sampleRate,out=[],sec=Math.ceil(ab.duration),s,a0,a1,z,sum,pk,x,ax,rms;
+      for(s=0;s<sec;s++){
+        a0=Math.floor(s*sr);a1=Math.min(ch.length,Math.floor((s+1)*sr));sum=0;pk=0;
+        for(z=a0;z<a1;z++){x=ch[z];sum+=x*x;ax=Math.abs(x);if(ax>pk)pk=ax}
+        rms=Math.sqrt(sum/Math.max(1,a1-a0));
+        out.push({t:s,volumen_db:rms>1e-6?Math.max(-120,Math.round(20*Math.log10(rms))):-120,pico_db:pk>1e-6?Math.max(-120,Math.round(20*Math.log10(pk))):-120});
+      }
+      if(ac.close)ac.close();
+      return out;
+    },function(){return null});
+  },function(){return null});
+}
+function vidAnalyze(file,pr){
+  return vidFrames(file,pr).then(function(frames){
+    return vidAudio(file,pr).then(function(aud){
+      var segs=[],cur=null,i,f,a,sil,dist,last;
+      for(i=0;i<frames.length;i++){
+        f=frames[i];a=aud&&aud[i]?aud[i]:null;sil=a?a.volumen_db<-50:null;
+        var nuevo=!cur;
+        if(cur){
+          dist=Math.sqrt(Math.pow(f.r-cur.r0,2)+Math.pow(f.g-cur.g0,2)+Math.pow(f.b-cur.b0,2));
+          if(dist>60||f.movimiento>35||(sil!==null&&sil!==cur.silencio))nuevo=true;
+        }
+        if(nuevo){
+          if(cur)segs.push(cur);
+          cur={desde:f.t,hasta:f.t,color:'#'+hxc(f.r)+hxc(f.g)+hxc(f.b),r0:f.r,g0:f.g,b0:f.b,brillo:f.brillo,movimiento_max:f.movimiento,silencio:sil,volumen_suma:a?a.volumen_db:0,n:1};
+        }else{
+          cur.hasta=f.t;cur.n++;cur.volumen_suma+=a?a.volumen_db:0;if(f.movimiento>cur.movimiento_max)cur.movimiento_max=f.movimiento;
+        }
+      }
+      if(cur)segs.push(cur);
+      var out={duracion_s:frames.length,paso:'1 segundo',con_sonido:!!aud,segmentos:segs.map(function(c){return {desde:c.desde,hasta:c.hasta,color_promedio:c.color,brillo:c.brillo,movimiento_max:c.movimiento_max,silencio:c.silencio,volumen_medio_db:aud?Math.round(c.volumen_suma/c.n):null}}),por_segundo:frames.map(function(f,k){var x={t:f.t,color:'#'+hxc(f.r)+hxc(f.g)+hxc(f.b),brillo:f.brillo,movimiento:f.movimiento};if(aud&&aud[k]){x.volumen_db=aud[k].volumen_db;x.pico_db=aud[k].pico_db}return x}),nota:'Segmento nuevo cuando cambia mucho el color, hay movimiento fuerte (posible corte) o cambia el silencio. Los segundos van de 0 en adelante.'};
+      return out;
+    });
+  });
+}
 function openExt(id){api('preview-link',{id:id}).then(function(x){if(window.UABNative&&UABNative.openExternal){UABNative.openExternal(x.url)}else{window.open(x.url,'_blank','noopener')}}).catch(function(e){alert(e.message)})}
 $('#lext').onclick=function(){if(LIVE)openExt(LIVE.id)};
 var T0='inicio';try{T0=sessionStorage.getItem('uab_tab')||'inicio'}catch(e){}showTab(T0);
