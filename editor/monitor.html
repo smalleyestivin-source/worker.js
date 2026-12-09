@@ -98,7 +98,9 @@ function setConn(ok,txt){
   $('#st').textContent=txt;
 }
 
-function isVideoFile(n){ return /^(video|analisis|plan)-/i.test(n) }
+function isVideoFile(n){ return /^(video|analisis|plan|proyecto)-/i.test(n) }
+var verSeen={}, changedAt={};
+function projName(n){ return n.replace(/^proyecto-/i,'').replace(/\.json$/i,'') }
 
 function loadList(){
   if(!getKey()) return;
@@ -107,9 +109,14 @@ function loadList(){
     var items=(Array.isArray(j)?j:[]).filter(function(f){return isVideoFile(f.name)});
     if(!items.length){ $('#list').innerHTML='<div class="hint">Todavía no hay archivos de video. Cuando la IA haga un análisis, un plan o una composición, aparecerá aquí.</div>'; return }
     $('#list').innerHTML=items.map(function(f){
-      var k=f.name.split('-')[0].toLowerCase(), tag=k==='video'?'composición':k==='analisis'?'análisis':'plan';
+      var k=f.name.split('-')[0].toLowerCase(), tag=k==='video'?'composición':k==='analisis'?'análisis':k==='proyecto'?'proyecto de edición':'plan';
+      var prev=verSeen[f.name];
+      if(prev!==undefined && f.ver>prev) changedAt[f.name]=Date.now();
+      verSeen[f.name]=f.ver;
+      var ago=changedAt[f.name]?' · ¡cambió hace '+Math.max(0,Math.round((Date.now()-changedAt[f.name])/1000))+' s!':'';
+      var link=k==='proyecto'?' · <a href="/editor#proyecto='+encodeURIComponent(projName(f.name))+'" target="_blank" style="color:#4f8cff">abrir en el editor</a>':'';
       return '<div class="item'+(cur&&cur.id===f.id?' on':'')+'" data-id="'+esc(f.id)+'" data-name="'+esc(f.name)+'">'+
-        '<div><div>'+esc(f.name)+'</div><small>'+tag+' · versión '+(f.ver||1)+' · '+(f.chars||0)+' caracteres</small></div>'+
+        '<div><div>'+esc(f.name)+'</div><small>'+tag+' · versión '+(f.ver||1)+' · '+(f.chars||0)+' caracteres'+ago+'</small>'+link+'</div>'+
         '<small>'+fmtTime(f.created)+'</small></div>';
     }).join('');
     Array.prototype.forEach.call(document.querySelectorAll('#list .item'),function(el){
@@ -134,6 +141,9 @@ $('#save').onclick=function(){
   var text=$('#ftext').value;
   if(/^(analisis|plan)-/i.test(cur.name)){
     try{ JSON.parse(text) }catch(e){ msg('El JSON no es válido: '+e.message,true); return }
+  }
+  if(/^proyecto-/i.test(cur.name)){
+    try{ JSON.parse(text) }catch(e){ msg('El proyecto no es JSON válido: '+e.message,true); return }
   }
   api('file-put',{name:cur.name,text:text}).then(function(j){
     if(j.error){ msg(j.error,true); return }
@@ -171,7 +181,7 @@ function loadFeed(){
 function start(){
   loadList(); loadFeed();
   clearInterval(timer); clearInterval(feedTimer);
-  timer=setInterval(loadList,15000);
+  timer=setInterval(loadList,3000);
   feedTimer=setInterval(loadFeed,3000);
 }
 
