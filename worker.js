@@ -1,12 +1,13 @@
 import * as acorn from './vendor/acorn.mjs';
 import EDITOR_HTML from './editor/editor.html';
+import MONITOR_HTML from './editor/monitor.html';
 // Universal AI Bridge · Relay v0.3
 // Cloudflare Worker + base de datos D1.
 // Requisitos: un binding D1 llamado DB y un secreto llamado ADMIN_KEY.
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.22.0';
+const VERSION = '0.23.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -2586,6 +2587,7 @@ export default {
       if (segs[1] === 'mcp') return await handleMcp(request, env, ctx, url, segs);
       if (segs[1] === 'c' && request.method === 'GET') return await handleCall(request, env, ctx, url, segs);
       if (segs[1] === 'r' && request.method === 'GET') return await handleStatus(request, env, url, segs);
+      if (url.pathname === '/monitor' || url.pathname === '/monitor/') return new Response(MONITOR_HTML, {headers: {...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:", 'cache-control': 'no-store'}});
       if (url.pathname === '/editor' || url.pathname === '/editor/') return new Response(EDITOR_HTML, {headers: {...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; img-src blob: data:; connect-src 'none'"}});
       if (segs[1] === 'admin' && segs[2] === 'preview') return new Response(PREVIEW_HTML, {headers: {...BASE_HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts allow-popups allow-modals allow-forms'}});
       if (segs[1] === 'admin' && segs[2] === 'api') return await handleAdminApi(request, env, url, segs);

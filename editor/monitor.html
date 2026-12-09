@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitor UAB</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--txt:#e7eaf0;--mut:#8a93a6;--acc:#4f8cff;--ok:#3fb950;--bad:#f85149;--work:#4f8cff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:14px system-ui,sans-serif}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header b{margin-right:auto}
+button{background:#222835;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+input[type=password],input[type=text],textarea,select{background:#0f1115;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit}
+textarea{width:100%;min-height:320px;font:13px ui-monospace,monospace;white-space:pre}
+main{display:grid;grid-template-columns:minmax(260px,380px) 1fr;gap:12px;padding:12px}
+@media (max-width:820px){main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+h3{margin:0 0 10px;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:var(--mut)}
+.item{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer}
+.item:hover{border-color:var(--acc)}
+.item.on{border-color:var(--ok)}
+.item small{color:var(--mut)}
+.state{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mut)}
+.dot.work{background:var(--work);animation:p 1s infinite}
+@keyframes p{50%{opacity:.25}}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#msg{color:var(--mut);font-size:12px;min-height:16px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.hint{color:var(--mut);font-size:12px;line-height:1.5}
+</style>
+</head>
+<body>
+<header>
+  <b>Monitor UAB · trabajos de video</b>
+  <span class="state"><span class="dot" id="dot"></span><span id="st">sin conexión</span></span>
+  <input type="password" id="key" placeholder="Clave de admin" size="18">
+  <button id="login" class="primary">Entrar</button>
+  <button id="refresh">Actualizar</button>
+</header>
+
+<main>
+  <section class="card">
+    <h3>Archivos de video</h3>
+    <div class="hint" style="margin-bottom:8px">Muestra las composiciones (video-*), análisis (analisis-*) y planes (plan-*) del proyecto.</div>
+    <div id="list"><div class="hint">Entra con la clave para ver los archivos.</div></div>
+  </section>
+
+  <section class="card">
+    <h3>Editar archivo</h3>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="fname" placeholder="nombre del archivo" style="flex:1" readonly>
+      <button id="save" class="primary">Guardar cambios</button>
+      <button id="undo" title="Volver a la versión anterior">Deshacer</button>
+    </div>
+    <textarea id="ftext" spellcheck="false" placeholder="Abre un archivo de la lista para editarlo."></textarea>
+    <div id="msg"></div>
+    <div class="hint">Los planes (plan-*) y análisis (analisis-*) deben ser JSON válido; el panel lo revisa antes de guardar.</div>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h3>Actividad en vivo de las IA</h3>
+    <div class="hint" style="margin-bottom:8px">Se actualiza cada 3 segundos. Lo último aparece arriba.</div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Hora</th><th>IA</th><th>Herramienta</th><th>Estado</th><th>Tiempo</th><th>Detalle</th></tr></thead>
+        <tbody id="feed"><tr><td colspan="6" class="hint">Sin datos todavía.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+(function(){
+'use strict';
+var $=function(s){return document.querySelector(s)};
+var KEY='uab-monitor-key';
+var cur=null, timer=null, feedTimer=null;
+
+function getKey(){ try{return sessionStorage.getItem(KEY)||''}catch(e){return ''} }
+function setKey(k){ try{ if(k) sessionStorage.setItem(KEY,k); else sessionStorage.removeItem(KEY) }catch(e){} }
+function msg(t,bad){ var m=$('#msg'); m.textContent=t||''; m.className=bad?'bad':''; }
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function fmtTime(ms){ var d=new Date(ms); return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2) }
+
+function api(name,body){
+  return fetch('/admin/api/'+name,{method:'POST',headers:{'content-type':'application/json','x-admin-key':getKey()},body:JSON.stringify(body||{})})
+    .then(function(r){ return r.json().catch(function(){return {error:'Respuesta no válida ('+r.status+')'}}).then(function(j){ j._status=r.status; return j }) });
+}
+
+function setConn(ok,txt){
+  $('#dot').className='dot'+(ok?' work':'');
+  $('#st').textContent=txt;
+}
+
+function isVideoFile(n){ return /^(video|analisis|plan)-/i.test(n) }
+
+function loadList(){
+  if(!getKey()) return;
+  api('file-list',{}).then(function(j){
+    if(j.error){ $('#list').innerHTML='<div class="bad">'+esc(j.error)+'</div>'; return }
+    var items=(Array.isArray(j)?j:[]).filter(function(f){return isVideoFile(f.name)});
+    if(!items.length){ $('#list').innerHTML='<div class="hint">Todavía no hay archivos de video. Cuando la IA haga un análisis, un plan o una composición, aparecerá aquí.</div>'; return }
+    $('#list').innerHTML=items.map(function(f){
+      var k=f.name.split('-')[0].toLowerCase(), tag=k==='video'?'composición':k==='analisis'?'análisis':'plan';
+      return '<div class="item'+(cur&&cur.id===f.id?' on':'')+'" data-id="'+esc(f.id)+'" data-name="'+esc(f.name)+'">'+
+        '<div><div>'+esc(f.name)+'</div><small>'+tag+' · versión '+(f.ver||1)+' · '+(f.chars||0)+' caracteres</small></div>'+
+        '<small>'+fmtTime(f.created)+'</small></div>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#list .item'),function(el){
+      el.onclick=function(){ openFile(el.getAttribute('data-id'),el.getAttribute('data-name')) };
+    });
+  });
+}
+
+function openFile(id,name){
+  api('file-get',{id:id}).then(function(j){
+    if(j.error){ msg(j.error,true); return }
+    cur={id:id,name:name};
+    $('#fname').value=name;
+    $('#ftext').value=j.text||'';
+    msg('Abierto. Los cambios se guardan como nueva versión.');
+    loadList();
+  });
+}
+
+$('#save').onclick=function(){
+  if(!cur){ msg('Abre primero un archivo.',true); return }
+  var text=$('#ftext').value;
+  if(/^(analisis|plan)-/i.test(cur.name)){
+    try{ JSON.parse(text) }catch(e){ msg('El JSON no es válido: '+e.message,true); return }
+  }
+  api('file-put',{name:cur.name,text:text}).then(function(j){
+    if(j.error){ msg(j.error,true); return }
+    msg('Guardado. Versión nueva creada.');
+    loadList();
+  });
+};
+
+$('#undo').onclick=function(){
+  if(!cur){ msg('Abre primero un archivo.',true); return }
+  api('file-hist',{id:cur.id}).then(function(h){
+    if(!Array.isArray(h)){ msg((h&&h.error)||'No se pudo leer el historial.',true); return }
+    var last=h.filter(function(x){return !x.undone})[0];
+    if(!last){ msg('No hay cambios que deshacer.',true); return }
+    return api('file-undo',{id:last.id}).then(function(j){
+      if(j.error){ msg(j.error,true); return }
+      openFile(cur.id,cur.name); msg('Último cambio deshecho (versión '+last.ver+').');
+    });
+  });
+};
+
+function loadFeed(){
+  if(!getKey()) return;
+  api('feed',{limit:40}).then(function(j){
+    if(j.error){ setConn(false,j.error); return }
+    setConn(!!j.working, j.working?'trabajando ahora':'en espera');
+    var rows=j.rows||[];
+    $('#feed').innerHTML=rows.length?rows.map(function(r){
+      var cls=r.status==='ok'?'ok':'bad';
+      return '<tr><td>'+fmtTime(r.t)+'</td><td>'+esc(r.label)+'</td><td>'+esc(r.tool)+'</td><td class="'+cls+'">'+esc(r.status)+'</td><td>'+(r.ms||0)+' ms</td><td>'+esc(r.detail||'')+'</td></tr>';
+    }).join(''):'<tr><td colspan="6" class="hint">Sin actividad todavía.</td></tr>';
+  });
+}
+
+function start(){
+  loadList(); loadFeed();
+  clearInterval(timer); clearInterval(feedTimer);
+  timer=setInterval(loadList,15000);
+  feedTimer=setInterval(loadFeed,3000);
+}
+
+$('#login').onclick=function(){
+  var k=$('#key').value.trim(); if(!k) return;
+  setKey(k); $('#key').value='';
+  start();
+};
+$('#refresh').onclick=function(){ loadList(); loadFeed(); };
+$('#key').addEventListener('keydown',function(e){ if(e.key==='Enter') $('#login').click() });
+
+if(getKey()) start();
+})();
+</script>
+</body>
+</html>
