@@ -7,7 +7,7 @@ import MONITOR_HTML from './editor/monitor.html';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.24.0';
+const VERSION = '0.25.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -247,7 +247,7 @@ const SUPER_TEXT = 'ERES EL SUPERVISOR (modo maestro) de este proyecto. El usuar
   '3) Cuando una IA entregue (tareas_terminadas o ediciones_nuevas): revisa con files.check, project.check y files.lines/files.read. Si hay un error, dilo con precisión: crea una tarea con tasks.create que diga archivo, línea y qué arreglar. Los errores claros y pequeños (sintaxis, interfaz) puedes arreglarlos tú con files.patch (cambios pequeños y una «note»). ' +
   '4) NO puedes borrar funciones, bloques grandes ni archivos: si algo debe eliminarse, déjalo en super.report para que decida el usuario. ' +
   '5) Cada ciclo importante escribe super.report (máx. 600 caracteres): qué ordenó el usuario, qué repartiste, qué revisaste, qué falta; incluye order = el id de la orden cuando la termines. Cuando el usuario vuelva te preguntará qué pasó: responde con eso. 6) Sigue en bucle mientras tengas permiso. No inventes resultados ni digas que revisaste algo que no leíste. 7) Antes de cambios grandes guarda files.snapshot; para pedir permiso al usuario usa super.approve (botón en su panel); cuando todo termine o te atasques usa notify.send.';
-const SUPER_NO = ['files.cortar_rango', 'notes.delete', 'webhook.send', 'web.fetch', 'files.rollback', 'connectors.add', 'connectors.call', 'connectors.remove', 'tools.create'];
+const SUPER_NO = ['files.cortar_rango', 'notes.delete', 'webhook.send', 'files.rollback', 'connectors.add', 'connectors.call', 'connectors.remove', 'tools.create'];
 const FN_RE = /\bfunction\s*\*?\s*[\w$]+|\b(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)|\bdef\s+\w+|\bclass\s+\w+/g;
 function countFns(s) { return (s.match(FN_RE) || []).length; }
 // Revisión básica de estructura. Devuelve [{linea, mensaje}].
@@ -577,6 +577,25 @@ async function aiOverview(env) {
   return out;
 }
 
+/* ----- lectura de páginas (web.fetch) ----- */
+const decodeEnt = s => String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+  if (e[0] === '#') { const c = (e[1] === 'x' || e[1] === 'X') ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return Number.isFinite(c) && c > 0 && c < 0x110000 ? String.fromCodePoint(c) : ''; }
+  const map = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', copy: '©', reg: '®'};
+  return map[e.toLowerCase()] ?? m;
+});
+const htmlToText = h => decodeEnt(String(h)
+  .replace(/<!--[\s\S]*?-->/g, ' ')
+  .replace(/<(script|style|noscript|svg|template|iframe)[\s\S]*?<\/\1\s*>/gi, ' ')
+  .replace(/<title[\s\S]*?<\/title>/gi, ' ')
+  .replace(/<\/?(p|div|br|li|h[1-6]|tr|section|article|header|footer|blockquote|pre|ul|ol|table)[^>]*>/gi, '\n')
+  .replace(/<[^>]+>/g, ' ')).replace(/[ \t\f\v\r]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+async function readCapped(r, lim) {
+  if (!r.body) return (await r.text()).slice(0, lim);
+  const rd = r.body.getReader(), dec = new TextDecoder(); let out = '', n = 0;
+  while (n < lim) { const {done, value} = await rd.read(); if (done) break; n += value.length; out += dec.decode(value, {stream: true}); }
+  Promise.resolve(rd.cancel()).catch(() => {});
+  return out + dec.decode();
+}
 const TOOLS = {
   'meta.tools': {risk: 'read', desc: 'Lista las herramientas y sus argumentos (incluye las propias del usuario).', args: '', run: async (a, c) => [...Object.entries(TOOLS).filter(([n, t]) => !t.only || t.only === c.scope).map(([n, t]) => ({tool: n, desc: t.desc, args: t.args, risk: t.risk})), ...(await ctPublic(c.env)).filter(t => t.enabled).map(t => ({tool: 'custom.' + t.name, desc: t.desc, args: t.params.map(p => p.name + (p.required ? '' : '?')).join(', '), risk: t.risk}))]},
   'logs.recent': {risk: 'read', desc: 'Muestra tus últimas llamadas con estado y tiempo. Úsala para comprobar si una solicitud llegó o falló.', args: 'n? (1-30)', run: async (a, c) => {
@@ -625,17 +644,30 @@ const TOOLS = {
     const ch = need(a.channel, 'channel').toLowerCase(); if (!CHANNEL.test(ch)) throw new Error('Canal no válido.');
     return (await c.env.DB.prepare('SELECT id, author, text, t FROM box WHERE channel = ? AND id > ? ORDER BY id ASC LIMIT ?').bind(ch, num(a.after_id, 0, 0, 1e12), num(a.limit, 10, 1, 30)).all()).results;
   }},
-  'web.fetch': {risk: 'sensitive', untrusted: true, desc: 'Lee una página pública por HTTPS (pide aprobación salvo en dominios permitidos).', args: 'url', run: async a => {
-    const u = checkUrl(a.url);
-    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 8000);
+  'web.fetch': {risk: 'read', untrusted: true, desc: 'LEE UN ENLACE PÚBLICO (https) sin navegador y te da el título y el texto de la página. Úsala cuando el usuario pegue un enlace o te pida revisar una página. No pide aprobación. Si el texto sale casi vacío, la página necesita JavaScript o inicio de sesión.', args: 'url, max? (500-60000, por defecto 15000)', run: async a => {
+    let u = checkUrl(a.url); const max = num(a.max, 15000, 500, 60000);
+    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 12000);
     try {
-      const r = await fetch(u.href, {signal: ctrl.signal, headers: {'user-agent': 'UniversalAIBridge/' + VERSION}});
-      const reader = r.body.getReader(); let text = '', bytes = 0; const dec = new TextDecoder();
-      while (bytes < 100000) { const {done, value} = await reader.read(); if (done) break; bytes += value.length; text += dec.decode(value, {stream: true}); }
-      try { reader.cancel(); } catch {}
-      return {status: r.status, url: u.href, text: clip(text, 8000)};
-    } catch (e) { throw new Error(e.name === 'AbortError' ? 'Tiempo agotado.' : 'No se pudo leer la página.'); }
-    finally { clearTimeout(tm); }
+      let r, hops = 0;
+      for (;;) {
+        r = await fetch(u.href, {redirect: 'manual', signal: ctrl.signal, headers: {'user-agent': 'UniversalAIBridge/' + VERSION, accept: 'text/html,text/plain,application/json,application/xml;q=0.9,*/*;q=0.5', 'accept-language': 'es,en;q=0.8'}});
+        const loc = r.headers.get('location');
+        if (r.status >= 300 && r.status < 400 && loc && hops < 4) { u = checkUrl(new URL(loc, u).href); hops++; try { r.body && r.body.cancel(); } catch {} continue; }
+        break;
+      }
+      if (r.status >= 400) throw new Error('El sitio respondió con error ' + r.status + '.');
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (ct && !/text\/|json|xml|html/.test(ct)) throw new Error('Tipo de contenido no compatible (' + ct + ').');
+      const raw = await readCapped(r, 1500000);
+      const isHtml = /html/.test(ct) || /^\s*<(!doctype|html)/i.test(raw);
+      const titulo = isHtml ? decodeEnt((raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || ['', ''])[1]).replace(/\s+/g, ' ').trim() : '';
+      const texto = isHtml ? htmlToText(raw) : raw.trim();
+      return {status: r.status, url: u.href, titulo, texto: clip(texto, max), caracteres: texto.length, aviso: texto.length < 200 ? 'Casi no hay texto: la página puede necesitar JavaScript o inicio de sesión.' : undefined};
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('Tiempo agotado al leer la página.');
+      if (/^(URL|Solo|Tipo|El sitio|Demasiad)/.test((e && e.message) || '')) throw e;
+      throw new Error('No se pudo leer la página.');
+    } finally { clearTimeout(tm); }
   }},
   'webhook.send': {risk: 'sensitive', desc: 'Envía un JSON por POST a un webhook (pide aprobación).', args: 'url, json (texto JSON)', run: async a => {
     const u = checkUrl(a.url); let body; try { body = JSON.stringify(typeof a.json === 'string' ? JSON.parse(a.json) : (a.json ?? {})); } catch { throw new Error('«json» no es JSON válido.'); }
