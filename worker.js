@@ -7,7 +7,7 @@ import MONITOR_HTML from './editor/monitor.html';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.25.0';
+const VERSION = '0.26.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -1138,6 +1138,7 @@ async function handleCall(request, env, ctx, url, segs) {
   const who = (/^[a-z0-9_-]{1,30}$/i.test(url.searchParams.get('who') || '') ? url.searchParams.get('who').toLowerCase() : ''), lbl = tok ? (who ? tok.label + '/' + who : tok.label) : '';
   const fail = async (error, status = 'blocked', tool = '') => { await addLog(env, {token: tk, label: lbl || tok?.label, kind: 'call', tool, status, ms: Date.now() - t0, detail: error, ...meta}); return out({ok: false, error}); };
   if (!tok) return fail('Token no válido, vencido o revocado.');
+  if (!segs[3]) return new Response('UAB/1 MANUAL\n' + instructions(url.origin, raw), {headers: {...BASE_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}});
   const recent = await env.DB.prepare('SELECT COUNT(*) c FROM logs WHERE token = ? AND label IS ? AND t > ?').bind(tk, lbl, Date.now() - 60000).first();
   if (recent.c >= 100) return fail('Demasiadas llamadas por minuto. Espera un poco.', 'ratelimit');
   let call; try { call = parseCall(url, segs); } catch (e) { return fail(e.message, 'error'); }
