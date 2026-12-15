@@ -1,4 +1,5 @@
 import * as acorn from './vendor/acorn.mjs';
+import puppeteer from '@cloudflare/puppeteer';
 import EDITOR_HTML from './editor/editor.html';
 import MONITOR_HTML from './editor/monitor.html';
 // Universal AI Bridge · Relay v0.3
@@ -7,7 +8,7 @@ import MONITOR_HTML from './editor/monitor.html';
 // Opcional: variable WEB_AUTO_DOMAINS (dominios separados por comas que web.fetch puede abrir sin aprobación).
 // Novedad v0.2: equipo de IA (archivos por partes, tablero de tareas y mesa de trabajo).
 
-const VERSION = '0.26.2';
+const VERSION = '0.27.0';
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const sha256 = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
@@ -668,6 +669,36 @@ const TOOLS = {
       if (/^(URL|Solo|Tipo|El sitio|Demasiad)/.test((e && e.message) || '')) throw e;
       throw new Error('No se pudo leer la página.');
     } finally { clearTimeout(tm); }
+  }},
+  'page.probar': {risk: 'read', untrusted: true, desc: 'Abre una página (archivo .html) de tu proyecto en un NAVEGADOR REAL de Cloudflare y te dice si carga bien: errores de script, errores de consola, texto visible y, si la pones, el resultado de una expresión JavaScript. Úsala para comprobar que el proyecto funciona de verdad antes de decir que está listo. Solo carga librerías de CDN conocidas.', args: 'archivo, espera_ms? (0-15000, por defecto 2000), js? (una expresión, por ejemplo document.title)', run: async (a, c) => {
+    const name = need(a.archivo, 'archivo').trim();
+    const f = await fileText(c.env, name);
+    if (!c.env.MYBROWSER) throw new Error('El navegador no está activado en el Worker (falta el binding MYBROWSER).');
+    const espera = Math.floor(num(a.espera_ms, 2000, 0, 15000));
+    const js = a.js ? String(a.js).slice(0, 2000) : '';
+    const errores = [], consola = [];
+    let browser;
+    try {
+      browser = await puppeteer.launch(c.env.MYBROWSER, {guardrails: {allowedDomains: ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com']}});
+    } catch (e) {
+      const m = String((e && e.message) || e);
+      if (/429|time limit/i.test(m)) throw new Error('Se agotó el tiempo de navegador de hoy (plan gratis: 10 minutos al día). Prueba mañana o activa el plan Workers Paid.');
+      throw new Error('No se pudo abrir el navegador: ' + m.slice(0, 200));
+    }
+    const t0 = Date.now();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(15000);
+      page.on('pageerror', e => errores.push(String((e && e.message) || e).slice(0, 300)));
+      page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') consola.push(m.type() + ': ' + m.text().slice(0, 300)); });
+      page.on('requestfailed', r => consola.push('recurso no cargado: ' + r.url().slice(0, 200)));
+      await page.setContent(f.text, {waitUntil: 'load'});
+      if (espera) await new Promise(r => setTimeout(r, espera));
+      const info = await page.evaluate(() => ({titulo: document.title, texto: ((document.body && document.body.innerText) || '').slice(0, 3000), elementos: document.querySelectorAll('*').length}));
+      let resultado = null;
+      if (js) { try { resultado = await page.evaluate(js); } catch (e) { errores.push('Error al evaluar js: ' + String((e && e.message) || e).slice(0, 300)); } }
+      return {archivo: f.name, ms: Date.now() - t0, titulo: info.titulo, elementos: info.elementos, texto: info.texto, resultado: resultado === undefined ? null : resultado, errores: errores.slice(0, 30), consola: consola.slice(0, 30), ok: errores.length === 0};
+    } finally { try { await browser.close(); } catch (e) {} }
   }},
   'webhook.send': {risk: 'sensitive', desc: 'Envía un JSON por POST a un webhook (pide aprobación).', args: 'url, json (texto JSON)', run: async a => {
     const u = checkUrl(a.url); let body; try { body = JSON.stringify(typeof a.json === 'string' ? JSON.parse(a.json) : (a.json ?? {})); } catch { throw new Error('«json» no es JSON válido.'); }

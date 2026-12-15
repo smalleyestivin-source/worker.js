@@ -3,6 +3,7 @@
   "main": "worker.js",
   "rules": [{"type": "Text", "globs": ["**/*.html"]}],
   "compatibility_date": "2025-01-01",
+  "browser": {"binding": "MYBROWSER"},
   "triggers": {"crons": ["*/10 * * * *"]},
   "d1_databases": [
     {
